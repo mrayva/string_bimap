@@ -90,9 +90,9 @@ inline void map_reserve(StringIdMap& map, std::size_t size) {
     return usage;
 }
 
-#if defined(STRING_BIMAP_HAS_ARRAY_HASH)
-using ArrayStringIdMap = tsl::array_map<char, StringId>;
-
+// Counts the bytes a tsl:: container's serialize() would write, without
+// actually writing them. Shared by both the array-hash and hat-trie
+// memory-usage estimators, which use the same tsl serialization protocol.
 class CountingSerializer {
 public:
     template <class U>
@@ -111,6 +111,9 @@ public:
 private:
     std::size_t bytes_ = 0;
 };
+
+#if defined(STRING_BIMAP_HAS_ARRAY_HASH)
+using ArrayStringIdMap = tsl::array_map<char, StringId>;
 
 [[nodiscard]] inline std::size_t estimate_map_memory_bytes(const ArrayStringIdMap& map) {
     CountingSerializer serializer;

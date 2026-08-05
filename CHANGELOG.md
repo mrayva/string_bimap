@@ -20,6 +20,15 @@
 - Added optional `string_bimap::PthashBimap` for deterministic runtime-built static vocabularies backed by `pthash`.
 - Added native file-sidecar persistence for `PthashBimap` so file-based loads can reuse the built MPHF without rebuilding it.
 - Added CSV-column and JSON string-array initialization helpers for `PthashBimap`.
+- Made the `PthashBimap` logical file format little-endian and bounds-checked
+  claimed string/entry sizes against the remaining payload before allocating,
+  matching the `StringBimap` snapshot hardening. Bumped the format version to 3;
+  files written by older versions must be rebuilt.
+- Removed dead APIs (`Tombstones::remove()`/`empty()`, `LookupResult`, the
+  `StringView` alias) and de-duplicated the `CountingSerializer` helper shared
+  by the array-hash and hat-trie memory estimators.
+- Corrected the vendored `xcdat` overlay port's `vcpkg.json` to declare 0.2.2
+  (the version its headers actually match); no header changes were needed.
 
 ## 0.1.0
 

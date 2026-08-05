@@ -122,7 +122,7 @@ ctest --test-dir build-pthash --output-on-failure
 
 ## Build With vcpkg
 
-The repository includes local overlay ports for xcdat 0.2.0 and hat-trie 0.7.1.
+The repository includes local overlay ports for xcdat 0.2.2 and hat-trie 0.7.1.
 The manifest baseline currently resolves marisa-trie 0.3.1.
 
 ```sh
@@ -176,6 +176,9 @@ auto info = bimap.id_info();
 
 The class also supports logical `save()` / `load()` round-trips. The serialized
 form stores the chosen seed and rebuilds the MPHF deterministically on stream load.
+Like the `StringBimap` logical snapshot, the file format is versioned and
+little-endian, and claimed string/entry sizes are bounds-checked against the
+remaining payload before allocating.
 
 For file-based persistence, `save(path)` also writes a native `pthash` sidecar:
 

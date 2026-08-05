@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -32,24 +31,8 @@ public:
         return !already_set;
     }
 
-    bool remove(StringId id) noexcept {
-        const auto word_index = static_cast<std::size_t>(id / 64);
-        const auto bit_index = static_cast<std::size_t>(id % 64);
-        if (word_index >= words_.size()) {
-            return false;
-        }
-        const auto mask = std::uint64_t{1} << bit_index;
-        const bool already_set = (words_[word_index] & mask) != 0;
-        words_[word_index] &= ~mask;
-        return already_set;
-    }
-
     void clear() noexcept {
         words_.clear();
-    }
-
-    [[nodiscard]] bool empty() const noexcept {
-        return std::all_of(words_.begin(), words_.end(), [](std::uint64_t word) { return word == 0; });
     }
 
     [[nodiscard]] std::size_t memory_usage_bytes() const noexcept {

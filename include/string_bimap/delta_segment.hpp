@@ -366,27 +366,8 @@ private:
     }
 
 #if defined(STRING_BIMAP_HAS_HAT_TRIE)
-    class CountingSerializer {
-    public:
-        template <class U>
-        void operator()(const U&) {
-            bytes_ += sizeof(U);
-        }
-
-        void operator()(const char*, std::size_t value_size) {
-            bytes_ += value_size;
-        }
-
-        [[nodiscard]] std::size_t bytes() const noexcept {
-            return bytes_;
-        }
-
-    private:
-        std::size_t bytes_ = 0;
-    };
-
     [[nodiscard]] std::size_t compact_index_serialized_bytes() const {
-        CountingSerializer serializer;
+        detail::CountingSerializer serializer;
         compact_index_.serialize(serializer);
         return serializer.bytes();
     }

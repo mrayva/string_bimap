@@ -1,6 +1,8 @@
 #include "common.hpp"
 
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <sstream>
 
 #include <string_bimap/pthash_bimap.hpp>
@@ -11,6 +13,28 @@ using string_bimap::PthashBimap;
 using string_bimap::PthashBuildOptions;
 using string_bimap::PthashIdWidth;
 using string_bimap_test::expect;
+
+bool pthash_load_throws(const std::string& bytes) {
+    std::istringstream in(bytes, std::ios::binary);
+    try {
+        (void)PthashBimap::load(in);
+        return false;
+    } catch (const std::exception&) {
+        return true;
+    }
+}
+
+std::string make_pthash_header(std::uint8_t width, std::uint64_t seed, std::uint32_t count) {
+    std::ostringstream out(std::ios::binary);
+    string_bimap::detail::write_bytes(out, string_bimap::detail::kPthashFileMagic.data(),
+                                      string_bimap::detail::kPthashFileMagic.size());
+    string_bimap::detail::write_pod(out, string_bimap::detail::kPthashFormatVersion);
+    string_bimap::detail::write_pod(out, string_bimap::detail::kPthashHashAlgorithm);
+    string_bimap::detail::write_pod(out, width);
+    string_bimap::detail::write_pod(out, seed);
+    string_bimap::detail::write_pod(out, count);
+    return out.str();
+}
 
 void test_basic_lookup_and_reverse() {
     const std::vector<std::string> values = {
@@ -252,6 +276,34 @@ void test_invalid_persisted_width_is_rejected() {
     expect(threw, "invalid persisted id widths should be rejected");
 }
 
+void test_every_truncated_pthash_snapshot_is_rejected() {
+    const std::vector<std::string> values = {"Bond", "Common Stock", "Depositary Receipt", "ETF"};
+    PthashBimap bimap(values);
+    std::ostringstream out(std::ios::binary);
+    bimap.save(out);
+    const auto bytes = out.str();
+
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        expect(pthash_load_throws(bytes.substr(0, size)),
+               "every truncated pthash snapshot should be rejected");
+    }
+}
+
+void test_pthash_claimed_sizes_are_checked_before_allocation() {
+    const auto huge_count_header =
+        make_pthash_header(1, 0, std::numeric_limits<std::uint32_t>::max());
+    expect(pthash_load_throws(huge_count_header),
+           "pthash entry count should be bounded by the remaining payload");
+
+    auto oversized_string_header = make_pthash_header(1, 0, 1);
+    std::ostringstream entry(std::ios::binary);
+    string_bimap::detail::write_pod(
+        entry, static_cast<std::uint32_t>(std::numeric_limits<std::uint32_t>::max()));
+    oversized_string_header += entry.str();
+    expect(pthash_load_throws(oversized_string_header),
+           "pthash string length should be bounded by the remaining payload");
+}
+
 }  // namespace
 
 int main() {
@@ -264,5 +316,7 @@ int main() {
     test_csv_loader_and_builder();
     test_json_array_loader_and_builder();
     test_invalid_persisted_width_is_rejected();
+    test_every_truncated_pthash_snapshot_is_rejected();
+    test_pthash_claimed_sizes_are_checked_before_allocation();
     return 0;
 }

@@ -8,7 +8,6 @@
 #include <limits>
 #include <optional>
 #include <ostream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -17,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "serialization.hpp"
 #include "types.hpp"
 
 #if defined(STRING_BIMAP_HAS_PTHASH)
@@ -65,7 +65,7 @@ struct PthashIdInfo {
 namespace detail {
 
 inline constexpr std::string_view kPthashFileMagic = "STRBMPH1";
-inline constexpr std::uint32_t kPthashFormatVersion = 2;
+inline constexpr std::uint32_t kPthashFormatVersion = 3;
 #if defined(STRING_BIMAP_PTHASH_V2)
 inline constexpr std::uint8_t kPthashHashAlgorithm = 2;
 #else
@@ -76,46 +76,90 @@ inline std::string native_pthash_sidecar_path(const std::string& path) {
     return path + ".native.pthash";
 }
 
-template <class T>
-inline void write_pod_local(std::ostream& out, const T& value) {
-    static_assert(std::is_trivially_copyable_v<T>, "POD required");
-    out.write(reinterpret_cast<const char*>(&value), sizeof(T));
-    if (!out) {
-        throw std::runtime_error("failed to write pthash bimap data");
-    }
-}
-
-template <class T>
-inline T read_pod_local(std::istream& in) {
-    static_assert(std::is_trivially_copyable_v<T>, "POD required");
-    T value{};
-    in.read(reinterpret_cast<char*>(&value), sizeof(T));
-    if (!in) {
-        throw std::runtime_error("failed to read pthash bimap data");
-    }
-    return value;
-}
-
+// Length-prefixed strings use the same little-endian, bounds-checked
+// primitives as the StringBimap logical snapshot format (serialization.hpp),
+// so both formats survive cross-platform transfer and reject malformed
+// claimed sizes before allocating.
 inline void write_string(std::ostream& out, std::string_view value) {
     if (value.size() > std::numeric_limits<std::uint32_t>::max()) {
         throw std::length_error("pthash bimap string exceeds the file format limit");
     }
-    const auto length = static_cast<std::uint32_t>(value.size());
-    write_pod_local(out, length);
-    out.write(value.data(), static_cast<std::streamsize>(value.size()));
-    if (!out) {
-        throw std::runtime_error("failed to write pthash bimap string");
+    write_pod(out, static_cast<std::uint32_t>(value.size()));
+    write_bytes(out, value.data(), value.size());
+}
+
+// Reads a length-prefixed string, bounding the claimed length against the
+// remaining stream size (when known) before allocating. This prevents a
+// corrupt or truncated file from forcing a multi-gigabyte allocation attempt.
+inline std::string read_bounded_string(std::istream& in, std::optional<std::uint64_t>& remaining) {
+    constexpr std::uint64_t kLengthPrefixSize = sizeof(std::uint32_t);
+    if (remaining && *remaining < kLengthPrefixSize) {
+        throw std::runtime_error("pthash bimap string length is truncated");
+    }
+    const auto length = read_pod<std::uint32_t>(in);
+    if (remaining) {
+        *remaining -= kLengthPrefixSize;
+        if (length > *remaining) {
+            throw std::runtime_error("pthash bimap string exceeds remaining payload");
+        }
+    }
+    auto value = remaining ? read_string(in, static_cast<std::size_t>(length))
+                           : read_string_incremental(in, static_cast<std::size_t>(length));
+    if (remaining) {
+        *remaining -= length;
+    }
+    return value;
+}
+
+inline void validate_pthash_id_width(std::uint8_t width) {
+    if (width != static_cast<std::uint8_t>(PthashIdWidth::U8) &&
+        width != static_cast<std::uint8_t>(PthashIdWidth::U16) &&
+        width != static_cast<std::uint8_t>(PthashIdWidth::U32)) {
+        throw std::runtime_error("invalid pthash bimap id width");
     }
 }
 
-inline std::string read_string(std::istream& in) {
-    const auto length = read_pod_local<std::uint32_t>(in);
-    std::string value(length, '\0');
-    in.read(value.data(), static_cast<std::streamsize>(length));
-    if (!in) {
-        throw std::runtime_error("failed to read pthash bimap string");
+struct PthashLoadedPayload {
+    std::uint8_t width = 0;
+    std::uint64_t seed = 0;
+    std::vector<std::string> values;
+};
+
+// Parses and validates the shared file header (magic, version, hash
+// algorithm, id width, seed, and the length-prefixed value list) used by
+// both PthashBimap::load() overloads.
+inline PthashLoadedPayload read_pthash_payload(std::istream& in) {
+    std::string magic(kPthashFileMagic.size(), '\0');
+    in.read(magic.data(), static_cast<std::streamsize>(magic.size()));
+    if (!in || magic != kPthashFileMagic) {
+        throw std::runtime_error("invalid pthash bimap file magic");
     }
-    return value;
+    const auto version = read_pod<std::uint32_t>(in);
+    if (version != kPthashFormatVersion) {
+        throw std::runtime_error("unsupported pthash bimap format version");
+    }
+    if (read_pod<std::uint8_t>(in) != kPthashHashAlgorithm) {
+        throw std::runtime_error("incompatible pthash bimap hash algorithm");
+    }
+
+    PthashLoadedPayload payload;
+    payload.width = read_pod<std::uint8_t>(in);
+    validate_pthash_id_width(payload.width);
+    payload.seed = read_pod<std::uint64_t>(in);
+    const auto count = read_pod<std::uint32_t>(in);
+
+    auto remaining = remaining_bytes(in);
+    constexpr std::uint64_t kMinimumSerializedEntrySize = sizeof(std::uint32_t);
+    if (remaining && count > *remaining / kMinimumSerializedEntrySize) {
+        throw std::runtime_error("pthash bimap entry count exceeds remaining payload");
+    }
+
+    constexpr std::size_t kMaximumInitialReserve = 65536;
+    payload.values.reserve(std::min<std::size_t>(count, kMaximumInitialReserve));
+    for (std::uint32_t i = 0; i < count; ++i) {
+        payload.values.push_back(read_bounded_string(in, remaining));
+    }
+    return payload;
 }
 
 inline std::string trim_ascii(std::string_view value) {
@@ -747,16 +791,12 @@ public:
         if (strings_by_id_.size() > std::numeric_limits<std::uint32_t>::max()) {
             throw std::length_error("pthash bimap exceeds the file format cardinality limit");
         }
-        out.write(detail::kPthashFileMagic.data(),
-                  static_cast<std::streamsize>(detail::kPthashFileMagic.size()));
-        if (!out) {
-            throw std::runtime_error("failed to write pthash bimap magic");
-        }
-        detail::write_pod_local(out, detail::kPthashFormatVersion);
-        detail::write_pod_local(out, detail::kPthashHashAlgorithm);
-        detail::write_pod_local(out, static_cast<std::uint8_t>(id_width_));
-        detail::write_pod_local(out, seed_);
-        detail::write_pod_local(out, static_cast<std::uint32_t>(strings_by_id_.size()));
+        detail::write_bytes(out, detail::kPthashFileMagic.data(), detail::kPthashFileMagic.size());
+        detail::write_pod(out, detail::kPthashFormatVersion);
+        detail::write_pod(out, detail::kPthashHashAlgorithm);
+        detail::write_pod(out, static_cast<std::uint8_t>(id_width_));
+        detail::write_pod(out, seed_);
+        detail::write_pod(out, static_cast<std::uint32_t>(strings_by_id_.size()));
         for (const auto& value : strings_by_id_) {
             detail::write_string(out, value);
         }
@@ -774,35 +814,14 @@ public:
     }
 
     [[nodiscard]] static PthashBimap load(std::istream& in) {
-        std::string magic(detail::kPthashFileMagic.size(), '\0');
-        in.read(magic.data(), static_cast<std::streamsize>(magic.size()));
-        if (!in || magic != detail::kPthashFileMagic) {
-            throw std::runtime_error("invalid pthash bimap file magic");
-        }
-        const auto version = detail::read_pod_local<std::uint32_t>(in);
-        if (version != detail::kPthashFormatVersion) {
-            throw std::runtime_error("unsupported pthash bimap format version");
-        }
-        if (detail::read_pod_local<std::uint8_t>(in) != detail::kPthashHashAlgorithm) {
-            throw std::runtime_error("incompatible pthash bimap hash algorithm");
-        }
-        const auto stored_width = detail::read_pod_local<std::uint8_t>(in);
-        validate_stored_width(stored_width);
-        const auto stored_seed = detail::read_pod_local<std::uint64_t>(in);
-        const auto count = detail::read_pod_local<std::uint32_t>(in);
-
-        std::vector<std::string> values;
-        values.reserve(count);
-        for (std::uint32_t i = 0; i < count; ++i) {
-            values.push_back(detail::read_string(in));
-        }
+        auto payload = detail::read_pthash_payload(in);
 
         PthashBuildOptions options;
-        options.initial_seed = stored_seed;
+        options.initial_seed = payload.seed;
         options.max_seed_attempts = 1;
 
-        PthashBimap bimap(values, options);
-        if (static_cast<std::uint8_t>(bimap.id_width_) != stored_width) {
+        PthashBimap bimap(payload.values, options);
+        if (static_cast<std::uint8_t>(bimap.id_width_) != payload.width) {
             throw std::runtime_error("pthash bimap id-width mismatch during load");
         }
         return bimap;
@@ -813,61 +832,31 @@ public:
         if (!in) {
             throw std::runtime_error("failed to open pthash bimap input file");
         }
-        std::string magic(detail::kPthashFileMagic.size(), '\0');
-        in.read(magic.data(), static_cast<std::streamsize>(magic.size()));
-        if (!in || magic != detail::kPthashFileMagic) {
-            throw std::runtime_error("invalid pthash bimap file magic");
-        }
-        const auto version = detail::read_pod_local<std::uint32_t>(in);
-        if (version != detail::kPthashFormatVersion) {
-            throw std::runtime_error("unsupported pthash bimap format version");
-        }
-        if (detail::read_pod_local<std::uint8_t>(in) != detail::kPthashHashAlgorithm) {
-            throw std::runtime_error("incompatible pthash bimap hash algorithm");
-        }
-        const auto stored_width = detail::read_pod_local<std::uint8_t>(in);
-        validate_stored_width(stored_width);
-        const auto stored_seed = detail::read_pod_local<std::uint64_t>(in);
-        const auto count = detail::read_pod_local<std::uint32_t>(in);
-
-        std::vector<std::string> values;
-        values.reserve(count);
-        for (std::uint32_t i = 0; i < count; ++i) {
-            values.push_back(detail::read_string(in));
-        }
+        auto payload = detail::read_pthash_payload(in);
 
         PthashBimap bimap;
-        bimap.strings_by_id_ = std::move(values);
-        bimap.id_width_ = static_cast<PthashIdWidth>(stored_width);
-        bimap.seed_ = stored_seed;
+        bimap.strings_by_id_ = std::move(payload.values);
+        bimap.id_width_ = static_cast<PthashIdWidth>(payload.width);
+        bimap.seed_ = payload.seed;
 
 #if defined(STRING_BIMAP_HAS_PTHASH)
         if (!bimap.try_load_native_sidecar(path)) {
             PthashBuildOptions options;
-            options.initial_seed = stored_seed;
+            options.initial_seed = payload.seed;
             options.max_seed_attempts = 1;
             bimap.build_from_id_order_strings(options);
         }
 #else
-        (void)path;
         throw std::logic_error("PthashBimap requires STRING_BIMAP_HAS_PTHASH");
 #endif
 
-        if (static_cast<std::uint8_t>(bimap.id_width_) != stored_width) {
+        if (static_cast<std::uint8_t>(bimap.id_width_) != payload.width) {
             throw std::runtime_error("pthash bimap id-width mismatch during load");
         }
         return bimap;
     }
 
 private:
-    static void validate_stored_width(std::uint8_t width) {
-        if (width != static_cast<std::uint8_t>(PthashIdWidth::U8) &&
-            width != static_cast<std::uint8_t>(PthashIdWidth::U16) &&
-            width != static_cast<std::uint8_t>(PthashIdWidth::U32)) {
-            throw std::runtime_error("invalid pthash bimap id width");
-        }
-    }
-
 #if defined(STRING_BIMAP_HAS_PTHASH)
     void save_native_sidecar(const std::string& path) const {
         if (strings_by_id_.empty()) {

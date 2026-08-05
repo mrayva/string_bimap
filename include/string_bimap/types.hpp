@@ -2,8 +2,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <optional>
-#include <string_view>
 
 namespace string_bimap {
 
@@ -17,14 +15,6 @@ enum class BackendProfile : std::uint8_t {
     CompactMemoryMarisa = 2,
     FastLookupArrayMap = 6,
     CompactMemoryMarisaArrayMap = 7,
-};
-
-struct LookupResult {
-    std::optional<StringId> id;
-
-    [[nodiscard]] bool found() const noexcept {
-        return id.has_value();
-    }
 };
 
 struct EntryLocation {
@@ -89,7 +79,5 @@ struct CompactionPolicy {
     double max_tombstone_fraction = 0.10;
     std::size_t min_delta_bytes = std::size_t{1} << 20U;
 };
-
-using StringView = std::string_view;
 
 }  // namespace string_bimap

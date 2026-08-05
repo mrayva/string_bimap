@@ -209,10 +209,9 @@ public:
     template <class Func>
     void for_each_live(Func&& func) const {
         for (StringId id = 0; id < next_id_; ++id) {
-            if (!contains_id(id)) {
-                continue;
+            if (const auto value = try_get_string(id)) {
+                func(id, *value);
             }
-            func(id, get_string(id));
         }
     }
 
@@ -362,12 +361,8 @@ public:
         items.reserve(live_size_);
 
         for (StringId id = 0; id < next_id_; ++id) {
-            if (tombstones_.contains(id)) {
-                continue;
-            }
-            const auto value = get_string(id);
-            if (!value.empty() || contains_id(id)) {
-                items.push_back(BaseSegment::BuildItem{id, std::string(value)});
+            if (const auto value = try_get_string(id)) {
+                items.push_back(BaseSegment::BuildItem{id, std::string(*value)});
             }
         }
 
