@@ -1,0 +1,170 @@
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "common.hpp"
+
+namespace {
+
+using namespace string_bimap_test;
+using string_bimap::LoadOptions;
+namespace fs = std::filesystem;
+
+std::string scratch_path(const std::string& name, BackendProfile profile) {
+    return (fs::temp_directory_path() /
+            ("string_bimap_regression_" + name + "_" +
+             std::to_string(static_cast<int>(profile))))
+        .string();
+}
+
+// A compact index left over from before an erase must not bring the string back.
+void test_stale_compact_index_does_not_resurrect(BackendProfile profile) {
+    const auto path = scratch_path("stale", profile);
+    remove_all_sidecars(path);
+    StringBimap dict(0, profile);
+    (void)dict.insert("a");
+    (void)dict.insert("b");
+    const auto c = dict.insert("c");
+    dict.compact();
+    expect(dict.erase(c), "erase should succeed");
+    dict.save(path);
+    fs::remove(path + ".native.state");
+
+    auto loaded = StringBimap::load(path);
+    expect(!loaded.find_id("c"), "erased string must stay erased");
+    std::size_t matches = 0;
+    loaded.for_each_with_prefix("c", [&](StringId, std::string_view) { ++matches; });
+    expect(matches == 0, "erased string must not match a prefix");
+    const auto again = loaded.insert("c");
+    expect(again != c, "erased IDs must not be reused");
+    expect(loaded.get_string(again) == "c", "reinserted string should be readable");
+    expect(loaded.live_size() == 3, "reinsert should count as live");
+    remove_all_sidecars(path);
+}
+
+// Keys beyond a mutable index's limit are either stored or rejected cleanly.
+void test_long_keys_leave_a_consistent_dictionary(BackendProfile profile) {
+    StringBimap dict(0, profile);
+    const auto first = dict.insert("short");
+    const std::string long_key(70000, 'x');
+    bool stored = true;
+    try {
+        (void)dict.insert(long_key);
+    } catch (const std::length_error&) {
+        stored = false;
+    }
+    const std::size_t live = stored ? 2 : 1;
+    expect(dict.live_size() == live && dict.size() == live, "counts should match the contents");
+    expect(dict.contains(long_key) == stored, "lookup should agree with the insert result");
+    const auto next = dict.insert("after");
+    expect(next == first + live, "a rejected insert must not consume an ID");
+
+    std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+    dict.save(stream);
+    auto loaded = StringBimap::load(stream);
+    expect(loaded.live_size() == dict.live_size(), "snapshot should stay loadable");
+}
+
+void test_insert_of_view_into_own_storage(BackendProfile profile) {
+    StringBimap dict(0, profile);
+    auto id = dict.insert(std::string(4096, 'a') + "tail");
+    for (int i = 0; i < 64; ++i) {
+        const std::string expected(dict.get_string(id).substr(1));
+        id = dict.insert(dict.get_string(id).substr(1));
+        expect(dict.get_string(id) == expected, "aliasing insert should copy the right bytes");
+        expect(dict.find_id(expected) == id, "aliasing insert should index the right bytes");
+    }
+}
+
+void test_delta_table_does_not_span_the_base_ids(BackendProfile profile) {
+    const auto path = scratch_path("delta", profile);
+    remove_all_sidecars(path);
+    StringBimap dict(0, profile);
+    for (int i = 0; i < 20000; ++i) {
+        (void)dict.insert("k" + std::to_string(i));
+    }
+    dict.compact();
+    const auto first = dict.insert("new-one");
+    const auto second = dict.insert("new-two");
+    expect(dict.erase(first), "erase of a delta string should succeed");
+    expect(dict.memory_usage().delta.entry_table_bytes < 1024,
+           "delta entry table should cover only delta IDs");
+
+    dict.save(path);
+    expect(fs::file_size(path + ".native.delta") < 1024, "delta sidecar should be small");
+    auto loaded = StringBimap::load(path);
+    expect(loaded.find_id("new-two") == second, "delta string should survive a native load");
+    expect(!loaded.find_id("new-one"), "erased delta string should stay erased");
+    expect(loaded.get_string(second) == "new-two", "reverse lookup should use the delta offset");
+    expect(loaded.get_string(5) == "k5", "base strings should still resolve");
+    std::vector<StringId> ids;
+    loaded.for_each_with_prefix("new-", [&](StringId found, std::string_view) { ids.push_back(found); });
+    expect(ids == std::vector<StringId>{second}, "prefix scan should report global IDs");
+    const auto third = loaded.insert("new-three");
+    expect(loaded.get_string(third) == "new-three", "insert after load should work");
+    remove_all_sidecars(path);
+}
+
+void test_load_from_read_only_directory(BackendProfile profile) {
+    const fs::path dir = scratch_path("readonly", profile);
+    fs::create_directories(dir);
+    fs::permissions(dir, fs::perms::owner_all);
+    const auto path = (dir / "snapshot").string();
+    remove_all_sidecars(path);
+    {
+        StringBimap dict(0, profile);
+        (void)dict.insert("alpha");
+        std::ofstream out(path, std::ios::binary);
+        dict.save(out);
+    }
+    fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec);
+    bool loaded = false;
+    try {
+        loaded = StringBimap::load(path).contains("alpha");
+    } catch (const std::exception&) {
+    }
+    fs::permissions(dir, fs::perms::owner_all);
+    fs::remove_all(dir);
+    expect(loaded, "load must not require a writable directory");
+}
+
+void test_load_limits_id_space() {
+    const auto path = scratch_path("limit", BackendProfile::FastLookup);
+    remove_all_sidecars(path);
+    StringBimap dict;
+    for (const char* value : {"a", "b", "c"}) {
+        (void)dict.insert(value);
+    }
+    dict.save(path);
+
+    LoadOptions too_small;
+    too_small.max_id_space = 2;
+    bool threw = false;
+    try {
+        (void)StringBimap::load(path, too_small);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    expect(threw, "snapshot above the ID limit should be rejected");
+
+    LoadOptions enough;
+    enough.max_id_space = 3;
+    expect(StringBimap::load(path, enough).live_size() == 3, "snapshot at the limit should load");
+    remove_all_sidecars(path);
+}
+
+}  // namespace
+
+int main() {
+    for_each_profile([](BackendProfile profile) {
+        test_stale_compact_index_does_not_resurrect(profile);
+        test_long_keys_leave_a_consistent_dictionary(profile);
+        test_insert_of_view_into_own_storage(profile);
+        test_delta_table_does_not_span_the_base_ids(profile);
+        test_load_from_read_only_directory(profile);
+    });
+    test_load_limits_id_space();
+}

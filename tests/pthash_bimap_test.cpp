@@ -1,7 +1,13 @@
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#include <csignal>
+#endif
 #include "common.hpp"
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 
@@ -304,6 +310,81 @@ void test_pthash_claimed_sizes_are_checked_before_allocation() {
            "pthash string length should be bounded by the remaining payload");
 }
 
+// Damaged sidecars must be ignored, never handed to the PTHash loader.
+void test_damaged_sidecar_is_ignored() {
+    const auto path = (std::filesystem::temp_directory_path() / "pthash_damaged.bin").string();
+    const auto sidecar = path + ".native.pthash";
+    std::vector<std::string> values;
+    for (int i = 0; i < 2000; ++i) {
+        values.push_back("key" + std::to_string(i));
+    }
+    const PthashBimap bimap(values);
+    bimap.save(path);
+
+    std::ifstream in(sidecar, std::ios::binary);
+    const std::string good((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::mt19937 rng(1);
+    for (int iteration = 0; iteration < 300; ++iteration) {
+        std::string damaged = good;
+        for (int flip = 0; flip < 4; ++flip) {
+            damaged[rng() % damaged.size()] ^= static_cast<char>(1U << (rng() % 8U));
+        }
+        if (iteration % 3 == 0) {
+            damaged.resize(rng() % damaged.size());
+        }
+        std::ofstream(sidecar, std::ios::binary | std::ios::trunc) << damaged;
+        const auto loaded = PthashBimap::load(path);
+        expect(loaded.find("key7") == bimap.find("key7"), "damaged sidecar should be rebuilt");
+    }
+    std::filesystem::remove(path);
+    std::filesystem::remove(sidecar);
+}
+
+#if defined(__unix__) || defined(__APPLE__)
+void test_failed_save_is_reported_and_keeps_the_old_file() {
+    const auto path = (std::filesystem::temp_directory_path() / "pthash_full.bin").string();
+    PthashBimap(std::vector<std::string>{"old"}).save(path);
+
+    // A file size limit makes the final flush fail, like a full disk.
+    rlimit previous{};
+    getrlimit(RLIMIT_FSIZE, &previous);
+    const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+    rlimit limited = previous;
+    limited.rlim_cur = 16;
+    setrlimit(RLIMIT_FSIZE, &limited);
+    bool threw = false;
+    try {
+        PthashBimap(std::vector<std::string>{"new", "values"}).save(path);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    setrlimit(RLIMIT_FSIZE, &previous);
+    std::signal(SIGXFSZ, handler);
+
+    expect(threw, "a failed save must be reported");
+    expect(PthashBimap::load(path).contains("old"), "a failed save must keep the old file");
+    std::filesystem::remove(path);
+    std::filesystem::remove(path + ".native.pthash");
+}
+#endif
+
+void test_by_id_rejects_out_of_range_wide_ids() {
+    const PthashBimap bimap(std::vector<std::string>{"a", "b"});
+    expect(bimap.by_id(std::uint64_t{1} << 32U).empty(), "wide IDs must not be truncated");
+    expect(bimap.by_id(-1).empty(), "negative IDs have no string");
+    expect(!bimap.by_id(std::size_t{1}).empty(), "in-range wide IDs should resolve");
+}
+
+void test_csv_multiline_fields_and_byte_order_marks() {
+    std::istringstream csv("\xEF\xBB\xBFname,x\n\"two\n\nlines\",1\nplain,2\n");
+    const auto values = PthashBimap::load_values_from_csv(csv, "name");
+    expect(values == std::vector<std::string>{"two\n\nlines", "plain"},
+           "quoted fields may span lines, after a byte order mark");
+    std::istringstream json("\xEF\xBB\xBF[\"a\"]");
+    expect(PthashBimap::load_values_from_json_array(json).size() == 1,
+           "JSON may start with a byte order mark");
+}
+
 }  // namespace
 
 int main() {
@@ -318,5 +399,11 @@ int main() {
     test_invalid_persisted_width_is_rejected();
     test_every_truncated_pthash_snapshot_is_rejected();
     test_pthash_claimed_sizes_are_checked_before_allocation();
+    test_damaged_sidecar_is_ignored();
+#if defined(__unix__) || defined(__APPLE__)
+    test_failed_save_is_reported_and_keeps_the_old_file();
+#endif
+    test_by_id_rejects_out_of_range_wide_ids();
+    test_csv_multiline_fields_and_byte_order_marks();
     return 0;
 }

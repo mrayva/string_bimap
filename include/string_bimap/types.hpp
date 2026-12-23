@@ -17,6 +17,13 @@ enum class BackendProfile : std::uint8_t {
     CompactMemoryMarisaArrayMap = 7,
 };
 
+struct LoadOptions {
+    // Largest ID space (highest ever assigned ID + 1) a snapshot may declare.
+    // Memory use grows with this value, not with the number of live strings, so
+    // set a limit when loading untrusted files.
+    StringId max_id_space = kInvalidId;
+};
+
 struct EntryLocation {
     std::uint32_t offset = 0;
     std::uint32_t length = 0;

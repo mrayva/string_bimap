@@ -5,9 +5,11 @@
 #include <filesystem>
 #include <fstream>
 #include <istream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -316,7 +318,33 @@ inline std::vector<std::string> parse_json_string_array_body(std::istream& in) {
     return values;
 }
 
+inline void skip_utf8_bom(std::istream& in) {
+    if (in.peek() != 0xEF) {
+        return;
+    }
+    in.get();
+    if (in.get() != 0xBB || in.get() != 0xBF) {
+        throw std::runtime_error("invalid UTF-8 byte order mark");
+    }
+}
+
+// Reads one CSV record, which spans several lines while a quoted field is open.
+inline bool read_csv_record(std::istream& in, std::string& record) {
+    if (!std::getline(in, record)) {
+        return false;
+    }
+    auto quotes = std::count(record.begin(), record.end(), '"');
+    std::string line;
+    while (quotes % 2 != 0 && std::getline(in, line)) {
+        quotes += std::count(line.begin(), line.end(), '"');
+        record.push_back('\n');
+        record += line;
+    }
+    return true;
+}
+
 inline std::vector<std::string> parse_json_string_array(std::istream& in) {
+    skip_utf8_bom(in);
     skip_json_ws(in);
     const int first = in.peek();
     if (first == '[') {
@@ -415,7 +443,8 @@ inline std::vector<std::string> parse_csv_column(std::istream& in,
     bool first_line = true;
     std::size_t resolved_index = column_index;
 
-    while (std::getline(in, line)) {
+    skip_utf8_bom(in);
+    while (read_csv_record(in, line)) {
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }
@@ -767,6 +796,14 @@ public:
     template <class Id>
     [[nodiscard]] std::string_view by_id(Id id) const noexcept {
         static_assert(std::is_integral_v<Id>, "Id must be an integer");
+        if constexpr (std::is_signed_v<Id>) {
+            if (id < 0) {
+                return {};
+            }
+        }
+        if (static_cast<std::uintmax_t>(id) >= size()) {
+            return {};
+        }
         return by_id(static_cast<StringId>(id));
     }
 
@@ -803,11 +840,7 @@ public:
     }
 
     void save(const std::string& path) const {
-        std::ofstream out(path, std::ios::binary);
-        if (!out) {
-            throw std::runtime_error("failed to open pthash bimap output file");
-        }
-        save(out);
+        detail::write_file_transactionally(path, [&](std::ostream& out) { save(out); });
 #if defined(STRING_BIMAP_HAS_PTHASH)
         save_native_sidecar(path);
 #endif
@@ -858,23 +891,73 @@ public:
 
 private:
 #if defined(STRING_BIMAP_HAS_PTHASH)
+    // The sidecar is the serialized MPHF followed by a magic and a checksum over
+    // the hash algorithm, the string table, and the payload. PTHash's loader
+    // trusts the sizes it reads, so nothing is deserialized until this matches.
+    // The checksum detects damage and staleness; it is not tamper protection.
+    static constexpr std::string_view kSidecarMagic = "SBPHFCK1";
+    static constexpr std::size_t kSidecarTrailerSize = 8 + sizeof(std::uint64_t);
+
+    [[nodiscard]] std::uint64_t sidecar_checksum(std::string_view payload) const noexcept {
+        auto hash = detail::fnv1a(&detail::kPthashHashAlgorithm, 1);
+        for (const auto& value : strings_by_id_) {
+            const std::uint64_t size = value.size();
+            detail::for_each_serialized_byte(size, [&](unsigned char byte) {
+                hash = detail::fnv1a(&byte, 1, hash);
+            });
+            hash = detail::fnv1a(value.data(), value.size(), hash);
+        }
+        return detail::fnv1a(payload.data(), payload.size(), hash);
+    }
+
     void save_native_sidecar(const std::string& path) const {
+        const auto sidecar = detail::native_pthash_sidecar_path(path);
+        std::error_code ec;
         if (strings_by_id_.empty()) {
-            std::error_code ec;
-            std::filesystem::remove(detail::native_pthash_sidecar_path(path), ec);
+            std::filesystem::remove(sidecar, ec);
             return;
         }
-        essentials::save(mphf_, detail::native_pthash_sidecar_path(path).c_str());
+        std::ostringstream serialized(std::ios::binary);
+        essentials::generic_saver saver(serialized);
+        saver.visit(mphf_);
+        const std::string payload = serialized.str();
+        try {
+            detail::write_file_transactionally(sidecar, [&](std::ostream& out) {
+                detail::write_bytes(out, payload.data(), payload.size());
+                detail::write_bytes(out, kSidecarMagic.data(), kSidecarMagic.size());
+                detail::write_pod(out, sidecar_checksum(payload));
+            });
+        } catch (...) {
+            std::filesystem::remove(sidecar, ec);
+            throw;
+        }
     }
 
     [[nodiscard]] bool try_load_native_sidecar(const std::string& path) {
         const auto sidecar = detail::native_pthash_sidecar_path(path);
-        if (!std::filesystem::exists(sidecar)) {
-            return false;
-        }
         detail::PthashFunction loaded;
         try {
-            essentials::load(loaded, sidecar.c_str());
+            std::ifstream in(sidecar, std::ios::binary);
+            if (!in) {
+                return false;
+            }
+            std::string payload((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+            if (payload.size() < kSidecarTrailerSize) {
+                return false;
+            }
+            const auto payload_size = payload.size() - kSidecarTrailerSize;
+            std::istringstream trailer(payload.substr(payload_size), std::ios::binary);
+            std::string magic(kSidecarMagic.size(), '\0');
+            trailer.read(magic.data(), static_cast<std::streamsize>(magic.size()));
+            const auto checksum = detail::read_pod<std::uint64_t>(trailer);
+            payload.resize(payload_size);
+            if (magic != kSidecarMagic || checksum != sidecar_checksum(payload)) {
+                return false;
+            }
+            std::istringstream serialized(payload, std::ios::binary);
+            essentials::generic_loader loader(serialized);
+            loader.visit(loaded);
         } catch (...) {
             return false;
         }

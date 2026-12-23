@@ -41,27 +41,24 @@ std::string require_arg(int& i, int argc, char** argv, const char* flag) {
     return argv[++i];
 }
 
-InputSpec parse_input_spec(int& i, int argc, char** argv) {
-    InputSpec spec;
-    for (; i < argc; ++i) {
-        const std::string_view arg(argv[i]);
-        if (arg == "--json-array-file") {
-            spec.json_array_file = require_arg(i, argc, argv, "--json-array-file");
-        } else if (arg == "--csv-file") {
-            spec.csv_file = require_arg(i, argc, argv, "--csv-file");
-        } else if (arg == "--csv-column") {
-            spec.csv_column = require_arg(i, argc, argv, "--csv-column");
-        } else if (arg == "--csv-index") {
-            spec.csv_index = static_cast<std::size_t>(
-                std::strtoull(require_arg(i, argc, argv, "--csv-index").c_str(), nullptr, 10));
-        } else if (arg == "--csv-no-header") {
-            spec.csv_has_header = false;
-        } else {
-            --i;
-            break;
-        }
+// Applies the input flag at argv[i] to spec. Returns false if it is not one.
+bool parse_input_flag(InputSpec& spec, int& i, int argc, char** argv) {
+    const std::string_view arg(argv[i]);
+    if (arg == "--json-array-file") {
+        spec.json_array_file = require_arg(i, argc, argv, "--json-array-file");
+    } else if (arg == "--csv-file") {
+        spec.csv_file = require_arg(i, argc, argv, "--csv-file");
+    } else if (arg == "--csv-column") {
+        spec.csv_column = require_arg(i, argc, argv, "--csv-column");
+    } else if (arg == "--csv-index") {
+        spec.csv_index = static_cast<std::size_t>(
+            std::strtoull(require_arg(i, argc, argv, "--csv-index").c_str(), nullptr, 10));
+    } else if (arg == "--csv-no-header") {
+        spec.csv_has_header = false;
+    } else {
+        return false;
     }
-    return spec;
+    return true;
 }
 
 PthashBimap build_from_spec(const InputSpec& spec) {
@@ -99,8 +96,8 @@ void command_build(int argc, char** argv) {
         const std::string_view arg(argv[i]);
         if (arg == "--output") {
             output_path = require_arg(i, argc, argv, "--output");
-        } else {
-            spec = parse_input_spec(i, argc, argv);
+        } else if (!parse_input_flag(spec, i, argc, argv)) {
+            usage();
         }
     }
 

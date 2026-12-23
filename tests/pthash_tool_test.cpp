@@ -82,6 +82,31 @@ void test_tool_build_from_stdin() {
     std::filesystem::remove(sidecar_path);
 }
 
+void test_tool_rejects_unknown_flags_and_accepts_any_order() {
+    const std::string csv_path = "/tmp/pthash_tool_order.csv";
+    const std::string snapshot_path = "/tmp/pthash_tool_order.bin";
+    { std::ofstream(csv_path) << "other,name\nx,Bond\n"; }
+
+    bool failed = false;
+    try {
+        // Bounded so that a regression to the old endless loop fails the test.
+        (void)run_command("timeout 10 " + tool_path + " build --output " + snapshot_path +
+                          " --bogus 2>/dev/null; test $? -eq 1 && exit 3");
+    } catch (const std::runtime_error&) {
+        failed = true;
+    }
+    expect(failed, "unknown flags should be rejected");
+
+    (void)run_command(tool_path + " build --csv-file " + csv_path + " --output " +
+                      snapshot_path + " --csv-column name");
+    const auto dump = run_command(tool_path + " dump --input " + snapshot_path + " --values-only");
+    expect(dump == "Bond\n", "input flags should apply on both sides of --output");
+
+    std::filesystem::remove(csv_path);
+    std::filesystem::remove(snapshot_path);
+    std::filesystem::remove(snapshot_path + ".native.pthash");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -89,5 +114,6 @@ int main(int argc, char** argv) {
     tool_path = argv[1];
     test_tool_build_dump_lookup();
     test_tool_build_from_stdin();
+    test_tool_rejects_unknown_flags_and_accepts_any_order();
     return 0;
 }
