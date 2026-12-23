@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Updated the vcpkg baseline to 2026.10.16 and `actions/checkout` to v7.0.1.
 - Removed experimental transducer/FST-style backends:
   - `CompactMemoryFst`
   - `CompactMemoryKeyvi`
