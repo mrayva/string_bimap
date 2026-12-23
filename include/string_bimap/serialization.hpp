@@ -19,7 +19,7 @@ namespace string_bimap::detail {
 inline constexpr std::array<char, 8> kFileMagic = {'S', 'T', 'R', 'B', 'M', 'A', 'P', '1'};
 inline constexpr std::uint32_t kFormatVersion = 4;
 inline constexpr std::array<char, 8> kNativeStateMagic = {'S', 'B', 'N', 'A', 'T', 'I', 'V', 'E'};
-inline constexpr std::uint32_t kNativeStateVersion = 3;
+inline constexpr std::uint32_t kNativeStateVersion = 4;
 
 template <class T, bool = std::is_enum<T>::value>
 struct SerializedValueType {
@@ -90,6 +90,18 @@ inline void write_bytes(std::ostream& out, const char* data, std::size_t size) {
     if (!out) {
         throw std::runtime_error("failed to write serialized dictionary payload");
     }
+}
+
+inline constexpr std::uint64_t kFnv1aSeed = 14695981039346656037ULL;
+
+inline std::uint64_t fnv1a(const void* data, std::size_t size,
+                           std::uint64_t hash = kFnv1aSeed) noexcept {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
 }
 
 inline std::string read_string(std::istream& in, std::size_t size) {

@@ -63,43 +63,57 @@ public:
     }
 
     [[nodiscard]] bool contains_id(StringId id) const noexcept {
-        return id < entries_by_id_.size() && entries_by_id_[id].live();
+        return id >= first_id_ && id - first_id_ < entries_.size() && entries_[id - first_id_].live();
+    }
+
+    // One past the highest ID the entry table covers, or zero when it is empty.
+    [[nodiscard]] std::uint64_t end_id() const noexcept {
+        return entries_.empty() ? 0 : std::uint64_t{first_id_} + entries_.size();
     }
 
     [[nodiscard]] std::string_view get_string(StringId id) const noexcept {
         if (!contains_id(id)) {
             return {};
         }
-        return arena_.view(entries_by_id_[id]);
+        return arena_.view(entries_[id - first_id_]);
     }
 
+    // IDs must be passed in increasing order: the entry table starts at the
+    // first ID inserted since the last clear().
     void insert(StringId id, std::string_view value) {
-        if (id >= entries_by_id_.size()) {
-            entries_by_id_.resize(static_cast<std::size_t>(id) + 1);
+        check_key_length(value);
+        if (entries_.empty()) {
+            first_id_ = id;
+        }
+        const auto slot = static_cast<std::size_t>(id - first_id_);
+        if (slot >= entries_.size()) {
+            entries_.resize(slot + 1);
         }
         const auto location = arena_.append(value);
-        entries_by_id_[id] = location;
+        const auto stored = arena_.view(location);
         if (use_array_map_index()) {
 #if defined(STRING_BIMAP_HAS_ARRAY_HASH)
-            const auto it = array_map_index_.find(value);
+            const auto it = array_map_index_.find(stored);
             if (it == array_map_index_.end()) {
-                array_map_index_.insert(value, id);
+                array_map_index_.insert(stored, id);
             } else {
                 it.value() = id;
             }
 #endif
         } else if (use_compact_index()) {
 #if defined(STRING_BIMAP_HAS_HAT_TRIE)
-            const auto it = compact_index_.find(value);
+            const auto it = compact_index_.find(stored);
             if (it == compact_index_.end()) {
-                compact_index_.insert(value, id);
+                compact_index_.insert(stored, id);
             } else {
                 it.value() = id;
             }
 #endif
         } else {
-            detail::map_insert_or_assign(fallback_index_, value, id);
+            detail::map_insert_or_assign(fallback_index_, stored, id);
         }
+        // Published last so a throwing index insert leaves no half-added entry.
+        entries_[slot] = location;
         ++live_size_;
     }
 
@@ -128,7 +142,7 @@ public:
                 fallback_index_.erase(it);
             }
         }
-        entries_by_id_[id] = {};
+        entries_[id - first_id_] = {};
         --live_size_;
         return true;
     }
@@ -150,10 +164,11 @@ public:
         detail::write_bytes(out, detail::kNativeStateMagic.data(), detail::kNativeStateMagic.size());
         detail::write_pod(out, detail::kNativeStateVersion);
         detail::write_pod(out, static_cast<std::uint64_t>(live_size_));
-        detail::write_pod(out, static_cast<std::uint64_t>(entries_by_id_.size()));
-        if (!entries_by_id_.empty()) {
-            out.write(reinterpret_cast<const char*>(entries_by_id_.data()),
-                      static_cast<std::streamsize>(entries_by_id_.size() * sizeof(EntryLocation)));
+        detail::write_pod(out, first_id_);
+        detail::write_pod(out, static_cast<std::uint64_t>(entries_.size()));
+        if (!entries_.empty()) {
+            out.write(reinterpret_cast<const char*>(entries_.data()),
+                      static_cast<std::streamsize>(entries_.size() * sizeof(EntryLocation)));
             if (!out) {
                 throw std::runtime_error("failed to write native delta entry table");
             }
@@ -187,8 +202,9 @@ public:
             }
 
             const auto expected_live_size = detail::read_pod<std::uint64_t>(in);
+            const auto first_id = detail::read_pod<StringId>(in);
             const auto entry_count = detail::read_pod<std::uint64_t>(in);
-            if (entry_count > static_cast<std::uint64_t>(kInvalidId)) {
+            if (entry_count > static_cast<std::uint64_t>(kInvalidId - first_id)) {
                 throw std::runtime_error("native delta entry count exceeds StringId limits");
             }
             std::vector<EntryLocation> entries(static_cast<std::size_t>(entry_count));
@@ -217,7 +233,8 @@ public:
                 }
             }
             arena_.restore_bytes(std::move(bytes));
-            entries_by_id_ = std::move(entries);
+            entries_ = std::move(entries);
+            first_id_ = first_id;
             rebuild_indexes_from_storage();
             if (live_size_ != static_cast<std::size_t>(expected_live_size)) {
                 throw std::runtime_error("native delta live-size mismatch");
@@ -236,9 +253,9 @@ public:
         usage.arena_slack_bytes = arena_.bytes_reserved() >= arena_.bytes_used()
                                       ? (arena_.bytes_reserved() - arena_.bytes_used())
                                       : 0;
-        usage.entry_table_bytes = entries_by_id_.capacity() * sizeof(EntryLocation);
-        usage.id_hole_bytes = entries_by_id_.size() >= live_size_
-                                  ? (entries_by_id_.size() - live_size_) * sizeof(EntryLocation)
+        usage.entry_table_bytes = entries_.capacity() * sizeof(EntryLocation);
+        usage.id_hole_bytes = entries_.size() >= live_size_
+                                  ? (entries_.size() - live_size_) * sizeof(EntryLocation)
                                   : 0;
         const auto fallback_usage = detail::estimate_map_memory(fallback_index_);
         usage.fallback_index_bytes = fallback_usage.total_bytes;
@@ -280,13 +297,13 @@ public:
             return;
 #endif
         }
-        for (StringId id = 0; id < entries_by_id_.size(); ++id) {
-            if (!entries_by_id_[id].live()) {
+        for (std::size_t slot = 0; slot < entries_.size(); ++slot) {
+            if (!entries_[slot].live()) {
                 continue;
             }
-            const auto value = arena_.view(entries_by_id_[id]);
+            const auto value = arena_.view(entries_[slot]);
             if (value.substr(0, prefix.size()) == prefix) {
-                func(id, value);
+                func(static_cast<StringId>(first_id_ + slot), value);
             }
         }
     }
@@ -310,7 +327,9 @@ public:
 
     void clear(std::size_t reserve_bytes = 0) {
         arena_.clear(reserve_bytes);
-        entries_by_id_.clear();
+        // Release the table: clear() alone would keep its capacity after compaction.
+        std::vector<EntryLocation>().swap(entries_);
+        first_id_ = 0;
         clear_indexes();
 #if defined(STRING_BIMAP_HAS_ARRAY_HASH)
         array_map_index_.clear();
@@ -319,9 +338,26 @@ public:
     }
 
 private:
+    void check_key_length(std::string_view value) const {
+        std::size_t limit = std::numeric_limits<std::size_t>::max();
+#if defined(STRING_BIMAP_HAS_ARRAY_HASH)
+        if (use_array_map_index()) {
+            limit = array_map_index_.max_key_size();
+        }
+#endif
+#if defined(STRING_BIMAP_HAS_HAT_TRIE)
+        if (use_compact_index()) {
+            limit = compact_index_.max_key_size();
+        }
+#endif
+        if (value.size() > limit) {
+            throw std::length_error("string exceeds the mutable index key length limit");
+        }
+    }
+
     [[nodiscard]] std::size_t live_string_bytes() const noexcept {
         std::size_t total = 0;
-        for (const auto& entry : entries_by_id_) {
+        for (const auto& entry : entries_) {
             if (entry.live()) {
                 total += entry.length;
             }
@@ -343,13 +379,15 @@ private:
         clear_indexes();
         live_size_ = 0;
         if (!use_compact_index()) {
-            detail::map_reserve(fallback_index_, entries_by_id_.size());
+            detail::map_reserve(fallback_index_, entries_.size());
         }
-        for (StringId id = 0; id < entries_by_id_.size(); ++id) {
-            if (!entries_by_id_[id].live()) {
+        for (std::size_t slot = 0; slot < entries_.size(); ++slot) {
+            if (!entries_[slot].live()) {
                 continue;
             }
-            const auto value = arena_.view(entries_by_id_[id]);
+            const auto id = static_cast<StringId>(first_id_ + slot);
+            const auto value = arena_.view(entries_[slot]);
+            check_key_length(value);
             if (use_array_map_index()) {
 #if defined(STRING_BIMAP_HAS_ARRAY_HASH)
                 array_map_index_.insert(value, id);
@@ -393,7 +431,8 @@ private:
     }
 
     PackedStringArena arena_;
-    std::vector<EntryLocation> entries_by_id_;
+    std::vector<EntryLocation> entries_;
+    StringId first_id_ = 0;
     detail::StringIdMap fallback_index_;
 #if defined(STRING_BIMAP_HAS_ARRAY_HASH)
     detail::ArrayStringIdMap array_map_index_;

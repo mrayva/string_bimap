@@ -174,16 +174,16 @@ set(STRING_BIMAP_CONFIG_WITH_XCDAT FALSE)
 set(STRING_BIMAP_CONFIG_WITH_MARISA FALSE)
 set(STRING_BIMAP_CONFIG_WITH_HAT_TRIE FALSE)
 set(STRING_BIMAP_CONFIG_WITH_ARRAY_HASH FALSE)
-if(STRING_BIMAP_XCDAT_INCLUDE_DIR)
+if(STRING_BIMAP_USE_XCDAT AND STRING_BIMAP_XCDAT_INCLUDE_DIR)
     set(STRING_BIMAP_CONFIG_WITH_XCDAT TRUE)
 endif()
-if(STRING_BIMAP_MARISA_INCLUDE_DIR AND STRING_BIMAP_MARISA_LIBRARY)
+if(STRING_BIMAP_USE_MARISA AND STRING_BIMAP_MARISA_INCLUDE_DIR AND STRING_BIMAP_MARISA_LIBRARY)
     set(STRING_BIMAP_CONFIG_WITH_MARISA TRUE)
 endif()
-if(STRING_BIMAP_HAT_TRIE_INCLUDE_DIR)
+if(STRING_BIMAP_USE_HAT_TRIE AND STRING_BIMAP_HAT_TRIE_INCLUDE_DIR)
     set(STRING_BIMAP_CONFIG_WITH_HAT_TRIE TRUE)
 endif()
-if(STRING_BIMAP_ARRAY_HASH_INCLUDE_DIR)
+if(STRING_BIMAP_USE_ARRAY_HASH AND STRING_BIMAP_ARRAY_HASH_INCLUDE_DIR)
     set(STRING_BIMAP_CONFIG_WITH_ARRAY_HASH TRUE)
 endif()
 configure_package_config_file(
@@ -231,6 +231,20 @@ if(STRING_BIMAP_BUILD_TESTS)
     add_executable(string_bimap_query_test tests/query_test.cpp)
     target_link_libraries(string_bimap_query_test PRIVATE string_bimap::string_bimap)
     add_test(NAME string_bimap_query_test COMMAND string_bimap_query_test)
+
+    add_executable(string_bimap_regression_test tests/regression_test.cpp)
+    target_link_libraries(string_bimap_regression_test PRIVATE string_bimap::string_bimap)
+    add_test(NAME string_bimap_regression_test COMMAND string_bimap_regression_test)
+
+    add_test(
+        NAME string_bimap_cmake_config_test
+        COMMAND
+            ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}
+            -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake_config_test.cmake
+    )
 
     if(TARGET PTHASH)
         add_executable(string_bimap_pthash_bimap_test tests/pthash_bimap_test.cpp)

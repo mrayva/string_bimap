@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Fixed erased strings becoming findable again when a stale compact sidecar was
+  loaded.
+- Fixed a rejected long key leaving the dictionary half-updated and producing
+  unloadable snapshots, and a use-after-free when inserting a view into the
+  dictionary's own delta storage.
+- `PthashBimap` sidecars are now checksummed before PTHash reads them, and both
+  the snapshot and sidecar are written transactionally. Older sidecars are
+  ignored and the index is rebuilt.
+- The delta entry table now covers only delta IDs. This changes the native
+  snapshot sidecar version; older sidecars are ignored.
+- `load(path)` no longer fails when it cannot write compact sidecars.
+- Added `LoadOptions::max_id_space` for loading untrusted snapshots.
+- Made compaction skip unused sorting and copying.
+- Fixed `by_id()` truncating wide IDs, CSV multi-line fields and byte order
+  marks, the pthash tool's handling of unknown or reordered flags, and installed
+  packages advertising disabled backends.
 - Updated the vcpkg baseline to 2026.10.16 and `actions/checkout` to v7.0.1.
 - Removed experimental transducer/FST-style backends:
   - `CompactMemoryFst`

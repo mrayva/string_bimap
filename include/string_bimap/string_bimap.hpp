@@ -108,6 +108,9 @@ public:
     // If the string already exists live, the existing ID is returned.
     // Empty strings are ignored and return kInvalidId.
     // IDs are never reused after deletion.
+    // Throws std::length_error, leaving the dictionary unchanged, if the mutable
+    // index cannot hold the key (65534 bytes for the hat-trie and array-hash
+    // backends).
     [[nodiscard]] StringId insert(std::string_view value) {
         if (value.empty()) {
             return kInvalidId;
@@ -118,8 +121,9 @@ public:
         if (next_id_ == kInvalidId) {
             throw std::overflow_error("StringId space exhausted");
         }
-        const auto id = next_id_++;
+        const auto id = next_id_;
         delta_.insert(id, value);
+        ++next_id_;
         ++live_size_;
         return id;
     }
@@ -302,8 +306,8 @@ public:
 
     // Loads a dictionary previously saved with save(). The loaded dictionary is
     // logically equivalent to the saved one, but its internal storage layout may differ.
-    [[nodiscard]] static StringBimap load(std::istream& in) {
-        auto snapshot = load_logical_snapshot(in);
+    [[nodiscard]] static StringBimap load(std::istream& in, const LoadOptions& options = {}) {
+        auto snapshot = load_logical_snapshot(in, options);
         StringBimap dict(0, snapshot.profile);
         dict.next_id_ = snapshot.next_id;
         dict.base_.rebuild(std::move(snapshot.items));
@@ -313,8 +317,8 @@ public:
         return dict;
     }
 
-    [[nodiscard]] static StringBimap load(const std::string& path) {
-        if (auto native = try_load_native_snapshot(path)) {
+    [[nodiscard]] static StringBimap load(const std::string& path, const LoadOptions& options = {}) {
+        if (auto native = try_load_native_snapshot(path, options)) {
             return std::move(*native);
         }
 
@@ -322,7 +326,7 @@ public:
         if (!in) {
             throw std::runtime_error("failed to open file for dictionary deserialization: " + path);
         }
-        auto snapshot = load_logical_snapshot(in);
+        auto snapshot = load_logical_snapshot(in, options);
         StringBimap dict(0, snapshot.profile);
         dict.next_id_ = snapshot.next_id;
 
@@ -345,7 +349,13 @@ public:
                  snapshot.profile == BackendProfile::CompactMemoryMarisa ||
                  snapshot.profile == BackendProfile::CompactMemoryMarisaArrayMap) &&
                 dict.base_.has_native_compact_index()) {
-                dict.base_.save_native_compact_index(path);
+                // Refreshing the sidecars only speeds up the next load, so a
+                // read-only directory or full disk must not fail this one.
+                try {
+                    dict.base_.save_native_compact_index(path);
+                } catch (...) {
+                    remove_compact_sidecars(path);
+                }
             }
         }
         dict.delta_.clear();
@@ -379,7 +389,8 @@ private:
         std::vector<BaseSegment::BuildItem> items;
     };
 
-    [[nodiscard]] static LogicalSnapshot load_logical_snapshot(std::istream& in) {
+    [[nodiscard]] static LogicalSnapshot load_logical_snapshot(std::istream& in,
+                                                              const LoadOptions& options) {
         std::array<char, detail::kFileMagic.size()> magic{};
         in.read(magic.data(), static_cast<std::streamsize>(magic.size()));
         if (!in || magic != detail::kFileMagic) {
@@ -393,6 +404,9 @@ private:
 
         LogicalSnapshot snapshot;
         snapshot.next_id = detail::read_pod<StringId>(in);
+        if (snapshot.next_id > options.max_id_space) {
+            throw std::runtime_error("serialized dictionary ID space exceeds the load limit");
+        }
         if (version >= 2) {
             snapshot.profile = require_profile(detail::read_pod<std::uint8_t>(in));
         }
@@ -577,7 +591,8 @@ private:
         }
     }
 
-    [[nodiscard]] static std::optional<StringBimap> try_load_native_snapshot(const std::string& path) {
+    [[nodiscard]] static std::optional<StringBimap> try_load_native_snapshot(const std::string& path,
+                                                                             const LoadOptions& options) {
         if (!std::filesystem::exists(detail::native_state_sidecar_path(path)) ||
             !std::filesystem::exists(detail::native_base_storage_sidecar_path(path))) {
             return std::nullopt;
@@ -620,7 +635,7 @@ private:
             const auto live_size = detail::read_pod<std::uint64_t>(in);
             const auto tombstone_word_count = detail::read_pod<std::uint64_t>(in);
             const auto native_fingerprint = detail::read_pod<std::uint64_t>(in);
-            if (next_id != logical_next_id || profile != logical_profile ||
+            if (next_id > options.max_id_space || next_id != logical_next_id || profile != logical_profile ||
                 live_size != logical_live_size || native_fingerprint != logical_fingerprint) {
                 return std::nullopt;
             }
@@ -661,7 +676,8 @@ private:
                 dict.delta_.clear();
             }
 
-            if (dict.logical_fingerprint() != logical_fingerprint) {
+            if (dict.base_.end_id() > next_id || dict.delta_.end_id() > next_id ||
+                dict.logical_fingerprint() != logical_fingerprint) {
                 return std::nullopt;
             }
 

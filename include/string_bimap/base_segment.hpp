@@ -79,6 +79,10 @@ public:
         return id < entries_by_id_.size() && entries_by_id_[id].live();
     }
 
+    [[nodiscard]] std::uint64_t end_id() const noexcept {
+        return entries_by_id_.size();
+    }
+
     [[nodiscard]] std::string_view get_string(StringId id) const noexcept {
         if (!contains_id(id)) {
             return {};
@@ -253,19 +257,11 @@ public:
         throw std::runtime_error("compact index is not available");
     }
 
-    [[nodiscard]] bool load_native_compact_index(const std::vector<BuildItem>& items,
+    // Sorts items by ID while storing them; they stay usable for rebuild().
+    [[nodiscard]] bool load_native_compact_index(std::vector<BuildItem>& items,
                                                  const std::string& path) {
-        auto storage_items = items;
-        rebuild_storage(storage_items);
-        if (!load_native_compact_index_from_storage(path)) {
-            return false;
-        }
-        for (const auto& item : items) {
-            if (find_id(item.value) != item.id) {
-                return false;
-            }
-        }
-        return true;
+        rebuild_storage(items);
+        return load_native_compact_index_from_storage(path);
     }
 
     [[nodiscard]] bool load_native_compact_index_from_storage(const std::string& path) {
@@ -411,13 +407,21 @@ public:
     }
 
 private:
+    // The index must hold exactly the stored strings. Checking only that every
+    // stored string resolves would accept a stale index with extra keys, which
+    // would make erased strings findable again.
     [[nodiscard]] bool validate_lookup_against_storage() const {
+        std::size_t stored = 0;
         for (StringId id = 0; id < entries_by_id_.size(); ++id) {
-            if (entries_by_id_[id].live() && find_id(get_string(id)) != id) {
+            if (!entries_by_id_[id].live()) {
+                continue;
+            }
+            if (find_id(get_string(id)) != id) {
                 return false;
             }
+            ++stored;
         }
-        return true;
+        return stored == local_to_global_.size();
     }
 
     [[nodiscard]] std::size_t live_string_bytes() const noexcept {
@@ -493,44 +497,10 @@ private:
 #endif
     }
 
+    // Builds the lookup index over items, whose values are unique and non-empty.
     void build_lookup(const std::vector<BuildItem>& items) {
         release_fallback_index();
-        detail::map_reserve(fallback_index_, items.size());
-        for (const auto& item : items) {
-            detail::map_insert_or_assign(fallback_index_, item.value, item.id);
-        }
-
-        std::vector<std::pair<std::string, StringId>> sorted_keys;
-        sorted_keys.reserve(items.size());
-        for (const auto& item : items) {
-            sorted_keys.emplace_back(item.value, item.id);
-        }
-        std::sort(sorted_keys.begin(), sorted_keys.end(), [](const auto& lhs, const auto& rhs) {
-            return lhs.first < rhs.first;
-        });
-        sorted_keys.erase(std::unique(sorted_keys.begin(), sorted_keys.end(), [](const auto& lhs, const auto& rhs) {
-                             return lhs.first == rhs.first;
-                         }),
-                         sorted_keys.end());
-
-        if (sorted_keys.empty()) {
-            local_to_global_.clear();
-#if defined(STRING_BIMAP_HAS_XCDAT)
-            trie_.reset();
-#endif
-#if defined(STRING_BIMAP_HAS_MARISA)
-            marisa_trie_.clear();
-            marisa_ready_ = false;
-#endif
-            return;
-        }
-
-        std::vector<std::string> keys;
-        keys.reserve(sorted_keys.size());
-        for (const auto& item : sorted_keys) {
-            keys.push_back(item.first);
-        }
-
+        local_to_global_.clear();
 #if defined(STRING_BIMAP_HAS_XCDAT)
         trie_.reset();
 #endif
@@ -538,20 +508,27 @@ private:
         marisa_trie_.clear();
         marisa_ready_ = false;
 #endif
-        local_to_global_.clear();
+        if (items.empty()) {
+            return;
+        }
 
 #if defined(STRING_BIMAP_HAS_XCDAT)
         if (profile_ == BackendProfile::CompactMemory) {
+            // xcdat requires sorted keys.
+            std::vector<std::string_view> keys;
+            keys.reserve(items.size());
+            for (const auto& item : items) {
+                keys.push_back(item.value);
+            }
+            std::sort(keys.begin(), keys.end());
             trie_ = TrieType(keys);
             local_to_global_.assign(keys.size(), kInvalidId);
-            for (std::size_t local_id = 0; local_id < keys.size(); ++local_id) {
-                const auto key = trie_->decode(local_id);
-                const auto global = detail::map_find(fallback_index_, key);
-                if (global != fallback_index_.end()) {
-                    local_to_global_[local_id] = detail::map_value(global);
+            for (const auto& item : items) {
+                const auto local = trie_->lookup(item.value);
+                if (local.has_value()) {
+                    local_to_global_[static_cast<std::size_t>(*local)] = item.id;
                 }
             }
-            release_fallback_index();
             return;
         }
 #endif
@@ -560,24 +537,24 @@ private:
         if (profile_ == BackendProfile::CompactMemoryMarisa ||
             profile_ == BackendProfile::CompactMemoryMarisaArrayMap) {
             marisa::Keyset keyset;
-            for (const auto& key : keys) {
-                keyset.push_back(key);
+            for (const auto& item : items) {
+                keyset.push_back(std::string_view(item.value));
             }
             marisa_trie_.build(keyset);
             marisa_ready_ = true;
+            // build() records each key's trie ID back into the keyset.
             local_to_global_.assign(marisa_trie_.num_keys(), kInvalidId);
-            marisa::Agent agent;
-            for (std::size_t local_id = 0; local_id < marisa_trie_.num_keys(); ++local_id) {
-                agent.set_query(local_id);
-                marisa_trie_.reverse_lookup(agent);
-                const auto global = detail::map_find(fallback_index_, agent.key().str());
-                if (global != fallback_index_.end()) {
-                    local_to_global_[local_id] = detail::map_value(global);
-                }
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                local_to_global_[keyset[i].id()] = items[i].id;
             }
-            release_fallback_index();
+            return;
         }
 #endif
+
+        detail::map_reserve(fallback_index_, items.size());
+        for (const auto& item : items) {
+            detail::map_insert_or_assign(fallback_index_, item.value, item.id);
+        }
     }
 
     PackedStringArena arena_;

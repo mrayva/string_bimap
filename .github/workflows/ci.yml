@@ -173,6 +173,7 @@ jobs:
           tests/core_test.cpp
           tests/persistence_test.cpp
           tests/query_test.cpp
+          tests/regression_test.cpp
           examples/basic.cpp
 
   fuzzing:

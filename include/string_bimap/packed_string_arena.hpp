@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstring>
+#include <functional>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -27,8 +29,18 @@ public:
         }
 
         const auto offset = static_cast<std::uint32_t>(bytes_.size());
-        bytes_.insert(bytes_.end(), value.begin(), value.end());
-        bytes_.push_back('\0');
+        // value may point into this arena (a substring of a stored string), so
+        // remember its position before growing the buffer invalidates it.
+        const std::less<const char*> before;
+        const bool aliases = !value.empty() && !before(value.data(), bytes_.data()) &&
+                             before(value.data(), bytes_.data() + bytes_.size());
+        const auto alias_offset =
+            aliases ? static_cast<std::size_t>(value.data() - bytes_.data()) : std::size_t{0};
+        bytes_.resize(bytes_.size() + value.size() + 1, '\0');
+        if (!value.empty()) {
+            const char* source = aliases ? bytes_.data() + alias_offset : value.data();
+            std::memcpy(bytes_.data() + offset, source, value.size());
+        }
         return EntryLocation{offset, static_cast<std::uint32_t>(value.size())};
     }
 

@@ -60,6 +60,8 @@ In practice, start with:
 - Deleting a string creates a permanent logical hole.
 - `compact()` preserves all live IDs.
 - Empty strings are ignored and never stored.
+- With the hat-trie or array-hash delta index, `insert()` accepts keys up to
+  65534 bytes. A longer key throws `std::length_error` and changes nothing.
 - `save()`/`load()` preserve logical state and the selected backend profile.
 - Logical snapshots use a versioned, little-endian wire format.
 - `save(path)` writes native sidecars for the current in-memory state.
@@ -70,6 +72,11 @@ In practice, start with:
 - Stream `save(std::ostream&)` / `load(std::istream&)` remain logical-only.
 - Native sidecars are local acceleration artifacts; the logical snapshot is the
   portable source of truth and is used when sidecars cannot be loaded.
+- `load(path)` refreshes missing compact sidecars when it can; a read-only
+  directory does not make the load fail.
+- Memory use grows with the highest ID ever assigned, which a snapshot declares.
+  When loading untrusted files, cap it with
+  `load(source, string_bimap::LoadOptions{max_id_space})`.
 
 ## Lifetime And Safety
 
@@ -185,7 +192,9 @@ For file-based persistence, `save(path)` also writes a native `pthash` sidecar:
 - `path + ".native.pthash"`
 
 and `load(path)` prefers that native sidecar before falling back to deterministic
-rebuild from the logical main file. Invalid or incompatible sidecars are ignored.
+rebuild from the logical main file. The sidecar carries a checksum, so damaged,
+stale, or incompatible sidecars are ignored. The checksum is not tamper
+protection: do not load sidecars written by an untrusted party.
 
 Useful compact-ID helpers:
 
