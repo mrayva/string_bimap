@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- The vendored `xcdat` `prefix_search` reporting strings that are not stored
+  keys (overlay port 0.2.2#2). `StringBimap` does not call it.
+
 - `PthashBimap`'s CSV loaders silently ignoring a column name when
   `has_header` is false. They now throw `std::invalid_argument`.
 
