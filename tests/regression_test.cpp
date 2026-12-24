@@ -1,5 +1,7 @@
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -132,6 +134,54 @@ void test_load_from_read_only_directory(BackendProfile profile) {
     expect(loaded, "load must not require a writable directory");
 }
 
+// Damaged compact sidecars must be ignored, never handed to the trie libraries.
+void test_damaged_compact_sidecars_are_ignored(BackendProfile profile) {
+    const auto path = scratch_path("damaged", profile);
+    remove_all_sidecars(path);
+    StringBimap dict(0, profile);
+    for (int i = 0; i < 2000; ++i) {
+        (void)dict.insert("key" + std::to_string(i));
+    }
+    dict.compact();
+    dict.save(path);
+    const bool has_compact_index = dict.memory_usage().base.compact_index_bytes != 0;
+
+    std::mt19937 rng(1);
+    for (const char* suffix : {".compact.xcdat", ".compact.marisa", ".compact.ids"}) {
+        const auto sidecar = path + suffix;
+        if (!fs::exists(sidecar)) {
+            continue;
+        }
+        std::string good;
+        {
+            std::ifstream in(sidecar, std::ios::binary);
+            good.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        for (int iteration = 0; iteration < 200; ++iteration) {
+            std::string damaged = good;
+            for (int flip = 0; flip < 4; ++flip) {
+                auto& byte = damaged[rng() % damaged.size()];
+                byte = static_cast<char>(static_cast<unsigned char>(byte) ^ (1U << (rng() % 8U)));
+            }
+            if (iteration % 3 == 0) {
+                damaged.resize(rng() % damaged.size());
+            }
+            std::ofstream(sidecar, std::ios::binary | std::ios::trunc) << damaged;
+            // With and without the native snapshot, which take different paths.
+            if (iteration % 2 == 0) {
+                fs::remove(path + ".native.state");
+            }
+            auto loaded = StringBimap::load(path);
+            expect(loaded.find_id("key7") == dict.find_id("key7"),
+                   "damaged compact sidecar should be rebuilt");
+            expect((loaded.memory_usage().base.compact_index_bytes != 0) == has_compact_index,
+                   "rejecting a sidecar should not lose the compact index");
+            dict.save(path);
+        }
+    }
+    remove_all_sidecars(path);
+}
+
 void test_load_limits_id_space() {
     const auto path = scratch_path("limit", BackendProfile::FastLookup);
     remove_all_sidecars(path);
@@ -166,6 +216,7 @@ int main() {
         test_insert_of_view_into_own_storage(profile);
         test_delta_table_does_not_span_the_base_ids(profile);
         test_load_from_read_only_directory(profile);
+        test_damaged_compact_sidecars_are_ignored(profile);
     });
     test_load_limits_id_space();
 }

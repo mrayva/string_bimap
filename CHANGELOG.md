@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed damaged `xcdat` and `marisa` sidecars crashing `StringBimap::load()`.
+  They are now checksummed and written transactionally; older compact sidecars
+  are ignored and rebuilt.
 - Fixed erased strings becoming findable again when a stale compact sidecar was
   loaded.
 - Fixed a rejected long key leaving the dictionary half-updated and producing

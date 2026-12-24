@@ -242,15 +242,23 @@ public:
 #endif
 #if defined(STRING_BIMAP_HAS_XCDAT)
         if (use_xcdat_index()) {
-            xcdat::save(*trie_, detail::compact_trie_sidecar_path(path));
-            detail::write_vector_file(detail::compact_ids_sidecar_path(path), local_to_global_);
+            const auto index_path = detail::compact_trie_sidecar_path(path);
+            detail::write_sized_file_transactionally(
+                index_path, xcdat::memory_in_bytes(*trie_),
+                [&](const std::string& temp_path) { xcdat::save(*trie_, temp_path); });
+            detail::write_compact_ids({index_path, detail::compact_ids_sidecar_path(path)},
+                                      local_to_global_);
             return;
         }
 #endif
 #if defined(STRING_BIMAP_HAS_MARISA)
         if (use_marisa_index()) {
-            marisa_trie_.save(detail::compact_marisa_sidecar_path(path).c_str());
-            detail::write_vector_file(detail::compact_ids_sidecar_path(path), local_to_global_);
+            const auto index_path = detail::compact_marisa_sidecar_path(path);
+            detail::write_sized_file_transactionally(
+                index_path, marisa_trie_.io_size(),
+                [&](const std::string& temp_path) { marisa_trie_.save(temp_path.c_str()); });
+            detail::write_compact_ids({index_path, detail::compact_ids_sidecar_path(path)},
+                                      local_to_global_);
             return;
         }
 #endif
@@ -272,8 +280,10 @@ public:
         if (profile_ == BackendProfile::CompactMemory) {
             try {
                 release_fallback_index();
-                trie_ = xcdat::load<TrieType>(detail::compact_trie_sidecar_path(path));
-                local_to_global_ = detail::read_vector_file<StringId>(detail::compact_ids_sidecar_path(path));
+                const auto index_path = detail::compact_trie_sidecar_path(path);
+                local_to_global_ = detail::read_compact_ids<StringId>(
+                    {index_path, detail::compact_ids_sidecar_path(path)});
+                trie_ = xcdat::load<TrieType>(index_path);
                 if (!trie_.has_value() || local_to_global_.size() != trie_->num_keys()) {
                     throw std::runtime_error("compact trie sidecar size mismatch");
                 }
@@ -293,8 +303,10 @@ public:
             profile_ == BackendProfile::CompactMemoryMarisaArrayMap) {
             try {
                 release_fallback_index();
-                marisa_trie_.load(detail::compact_marisa_sidecar_path(path).c_str());
-                local_to_global_ = detail::read_vector_file<StringId>(detail::compact_ids_sidecar_path(path));
+                const auto index_path = detail::compact_marisa_sidecar_path(path);
+                local_to_global_ = detail::read_compact_ids<StringId>(
+                    {index_path, detail::compact_ids_sidecar_path(path)});
+                marisa_trie_.load(index_path.c_str());
                 if (local_to_global_.size() != marisa_trie_.num_keys()) {
                     throw std::runtime_error("compact marisa sidecar size mismatch");
                 }
@@ -314,15 +326,16 @@ public:
         return false;
     }
 
+    // Rebuilds the profile's index when its sidecars are missing or rejected.
     void rebuild_lookup_from_storage() {
-        release_fallback_index();
-        detail::map_reserve(fallback_index_, live_size_);
+        std::vector<BuildItem> items;
+        items.reserve(live_size_);
         for (StringId id = 0; id < entries_by_id_.size(); ++id) {
-            if (!entries_by_id_[id].live()) {
-                continue;
+            if (entries_by_id_[id].live()) {
+                items.push_back(BuildItem{id, std::string(get_string(id))});
             }
-            detail::map_insert_or_assign(fallback_index_, get_string(id), id);
         }
+        build_lookup(items);
     }
 
     template <class Func>
