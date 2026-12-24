@@ -15,7 +15,7 @@ concurrency:
 jobs:
   core:
     name: Core (${{ matrix.compiler }}, C++${{ matrix.standard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -101,7 +101,7 @@ jobs:
 
   sanitizers:
     name: Sanitizers (Clang, C++20)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
 
     steps:
@@ -305,7 +305,7 @@ jobs:
 
   integrations:
     name: Integrations (${{ matrix.compiler }}, C++${{ matrix.standard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
