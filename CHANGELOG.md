@@ -2,55 +2,63 @@
 
 ## Unreleased
 
-- Fixed damaged `xcdat` and `marisa` sidecars crashing `StringBimap::load()`.
-  They are now checksummed and written transactionally; older compact sidecars
-  are ignored and rebuilt.
-- The pthash tool now rejects a non-numeric `--csv-index`, and `--csv-column`
-  combined with `--csv-no-header`.
-- Fixed erased strings becoming findable again when a stale compact sidecar was
-  loaded.
-- Fixed a rejected long key leaving the dictionary half-updated and producing
-  unloadable snapshots, and a use-after-free when inserting a view into the
-  dictionary's own delta storage.
-- `PthashBimap` sidecars are now checksummed before PTHash reads them, and both
-  the snapshot and sidecar are written transactionally. Older sidecars are
-  ignored and the index is rebuilt.
-- The delta entry table now covers only delta IDs. This changes the native
-  snapshot sidecar version; older sidecars are ignored.
-- `load(path)` no longer fails when it cannot write compact sidecars.
-- Added `LoadOptions::max_id_space` for loading untrusted snapshots.
-- Made compaction skip unused sorting and copying.
-- Fixed `by_id()` truncating wide IDs, CSV multi-line fields and byte order
-  marks, the pthash tool's handling of unknown or reordered flags, and installed
-  packages advertising disabled backends.
-- Updated the vcpkg baseline to 2026.10.16 and `actions/checkout` to v7.0.1.
-- Removed experimental transducer/FST-style backends:
-  - `CompactMemoryFst`
-  - `CompactMemoryKeyvi`
-  - `CompactMemoryMarisaFsst`
-- Simplified the static base implementation to the supported backends:
-  - fallback map
-  - `xcdat`
-  - `marisa-trie`
-- Changed serialized file magic from the old repo-era value to `STRBMAP1`.
-- Added explicit benchmark-sidecar reporting and mixed-vs-compacted snapshot comparison.
-- Added compaction policy APIs and benchmark visibility for them.
-- Added `try_get_string(id)` to disambiguate missing/deleted IDs.
-- Split the old monolithic smoke test into focused core, persistence, and query tests.
-- Added benchmark matrix automation.
-- Added richer internal memory accounting.
-- Added optional `string_bimap::PthashBimap` for deterministic runtime-built static vocabularies backed by `pthash`.
-- Added native file-sidecar persistence for `PthashBimap` so file-based loads can reuse the built MPHF without rebuilding it.
-- Added CSV-column and JSON string-array initialization helpers for `PthashBimap`.
-- Made the `PthashBimap` logical file format little-endian and bounds-checked
-  claimed string/entry sizes against the remaining payload before allocating,
-  matching the `StringBimap` snapshot hardening. Bumped the format version to 3;
-  files written by older versions must be rebuilt.
-- Removed dead APIs (`Tombstones::remove()`/`empty()`, `LookupResult`, the
-  `StringView` alias) and de-duplicated the `CountingSerializer` helper shared
-  by the array-hash and hat-trie memory estimators.
-- Corrected the vendored `xcdat` overlay port's `vcpkg.json` to declare 0.2.2
-  (the version its headers actually match); no header changes were needed.
+## 0.2.0 - 2026-12-23
+
+Changes since the initial 0.1.0 commit. 0.1.0 was never tagged, and some fixes
+below apply to features that were only available from `main` in between.
+
+### Upgrading from 0.1.0
+
+- Snapshots written by 0.1.0 cannot be loaded: the file magic is now
+  `STRBMAP1`. Export the strings and IDs with 0.1.0 and rebuild if you need them.
+- The default profile, `FastLookup`, uses standard containers. 0.1.0 used
+  `xcdat` and `hat-trie` whenever they were available; choose a compact profile
+  to keep using a compact backend.
+- With the hat-trie or array-hash delta index, `insert()` rejects keys over
+  65534 bytes with `std::length_error`.
+- Removed `LookupResult`, the `StringView` alias, and
+  `Tombstones::remove()`/`empty()`.
+
+If you built from `main` before this release:
+
+- The `CompactMemoryFst`, `CompactMemoryKeyvi`, and `CompactMemoryMarisaFsst`
+  profiles are gone.
+- Older native and compact sidecars are ignored; loading falls back to the
+  logical snapshot.
+- `PthashBimap` files older than format version 3 must be rebuilt.
+
+### Added
+
+- Selectable backend profiles, with `marisa-trie` and `array-hash` backends.
+- Optional `string_bimap::PthashBimap` for deterministic runtime-built static
+  vocabularies backed by `pthash`, with native sidecar persistence, CSV-column
+  and JSON string-array helpers, and a command-line tool.
+- Compaction policy APIs, `try_get_string(id)`, and internal memory accounting.
+- `LoadOptions::max_id_space` for loading untrusted snapshots.
+- Benchmark harness, matrix automation, and focused test suites.
+
+### Changed
+
+- The logical snapshot format is versioned, little-endian, and bounds-checked
+  before allocating; `PthashBimap` files follow the same rules.
+- Snapshots and sidecars are written transactionally, and compact and PTHash
+  sidecars are checksummed before they are read.
+- Faster compaction, and a delta entry table that covers only delta IDs.
+- The vcpkg baseline is 2026.10.16; the `xcdat` overlay port declares 0.2.2.
+
+### Fixed
+
+- Damaged `xcdat`, `marisa`, or PTHash sidecars crashing or hanging a load.
+- Erased strings becoming findable again after loading a stale compact sidecar.
+- A rejected long key leaving the dictionary half-updated and producing
+  unloadable snapshots.
+- A use-after-free when inserting a view into the dictionary's own delta storage.
+- `load(path)` failing when it could not write compact sidecars.
+- `by_id()` truncating wide IDs.
+- CSV multi-line fields and byte order marks.
+- The pthash tool's handling of unknown, reordered, or invalid CSV arguments.
+- Installed packages advertising disabled backends.
+- `-Werror` builds with GCC 15 optimizations.
 
 ## 0.1.0
 
