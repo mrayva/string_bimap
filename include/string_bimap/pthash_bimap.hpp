@@ -438,6 +438,9 @@ inline std::vector<std::string> parse_csv_column(std::istream& in,
                                                  std::optional<std::string_view> column_name,
                                                  std::size_t column_index,
                                                  bool has_header) {
+    if (column_name.has_value() && !has_header) {
+        throw std::invalid_argument("a CSV column name needs a header row; use a column index");
+    }
     std::vector<std::string> values;
     std::string line;
     bool first_line = true;

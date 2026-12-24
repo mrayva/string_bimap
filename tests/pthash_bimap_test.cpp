@@ -385,6 +385,20 @@ void test_csv_multiline_fields_and_byte_order_marks() {
            "JSON may start with a byte order mark");
 }
 
+void test_csv_column_name_needs_a_header() {
+    std::istringstream csv("SPY,ETF\nQQQ,ETF\n");
+    bool rejected = false;
+    try {
+        (void)PthashBimap::load_values_from_csv(csv, "Symbol", 0, false);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    expect(rejected, "a column name without a header row should be rejected");
+
+    const auto values = PthashBimap::load_values_from_csv(csv, std::nullopt, 0, false);
+    expect(values.size() == 2, "a column index should work without a header row");
+}
+
 }  // namespace
 
 int main() {
@@ -405,5 +419,6 @@ int main() {
 #endif
     test_by_id_rejects_out_of_range_wide_ids();
     test_csv_multiline_fields_and_byte_order_marks();
+    test_csv_column_name_needs_a_header();
     return 0;
 }
