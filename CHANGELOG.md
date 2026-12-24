@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Fixed
+
+- `CompactMemory` returning another string's ID, or reading out of bounds, for
+  lookups containing NUL bytes once a stored string contained one.
+- `CompactMemory` prefix search returning strings shorter than the prefix.
+  Both fixes are in the vendored `xcdat` headers (overlay port 0.2.2#1); saved
+  files are unaffected.
+- The benchmarks querying in sorted order, double-counting short strings in the
+  baseline memory figures, and including a second operation in the
+  `get_string` and `find_id_loaded` timings. Earlier figures for these are not
+  comparable.
+- The benchmark accepting misspelled phase names.
+
+### Removed
+
+- The benchmark's `--release-serialized-before-load` option, which did nothing.
+
 ## 0.2.0 - 2026-12-23
 
 Changes since the initial 0.1.0 commit. 0.1.0 was never tagged, and some fixes

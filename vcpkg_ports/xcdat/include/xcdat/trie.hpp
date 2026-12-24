@@ -403,11 +403,15 @@ class trie {
                     if (tpos == 0) {
                         return false;
                     }
-                    if (!m_tvec.prefix_match(get_suffix(itr->m_key, kpos), tpos)) {
+                    // The rest of the query must be a prefix of the stored suffix.
+                    const auto rest = get_suffix(itr->m_key, kpos);
+                    std::string suffix;
+                    m_tvec.decode(tpos, [&](char c) { suffix.push_back(c); });
+                    if (suffix.compare(0, rest.size(), rest.data(), rest.size()) != 0) {
                         return false;
                     }
                     itr->m_id = npos_to_id(npos);
-                    m_tvec.decode(tpos, [&](char c) { itr->m_decoded.push_back(c); });
+                    itr->m_decoded += suffix;
                     return true;
                 }
 

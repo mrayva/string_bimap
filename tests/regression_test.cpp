@@ -2,6 +2,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -207,6 +208,86 @@ void test_load_limits_id_space() {
     remove_all_sidecars(path);
 }
 
+// A NUL byte in any key switches some compact indexes into a binary mode.
+void test_absent_keys_with_nul_bytes(BackendProfile profile) {
+    const std::string stored_nul("z\0w", 3);
+    StringBimap dict(0, profile);
+    (void)dict.insert("c");
+    (void)dict.insert("ab");
+    (void)dict.insert(stored_nul);
+    dict.compact();
+
+    for (const auto& absent : {std::string("c\0\0w", 4), std::string("c\0b", 3), std::string("c\0", 2),
+                               std::string("ab\0w", 4)}) {
+        expect(!dict.find_id(absent), "a string that was never inserted must not be found");
+    }
+    const auto added = dict.insert(std::string("c\0\0w", 4));
+    expect(added == 3 && dict.live_size() == 4, "a new string should get a new ID");
+    expect(dict.find_id(stored_nul) == StringId{2}, "a stored NUL string should still be found");
+}
+
+std::size_t count_matches(const StringBimap& dict, std::string_view prefix, bool unordered) {
+    std::size_t matches = 0;
+    const auto count = [&](StringId, std::string_view value) {
+        expect(value.substr(0, prefix.size()) == prefix, "a match must start with the prefix");
+        ++matches;
+    };
+    if (unordered) {
+        dict.for_each_with_prefix_unordered(prefix, count);
+    } else {
+        dict.for_each_with_prefix(prefix, count);
+    }
+    return matches;
+}
+
+void test_prefix_longer_than_stored_key(BackendProfile profile) {
+    StringBimap dict(0, profile);
+    (void)dict.insert("abc");
+    (void)dict.insert("xyz");
+    dict.compact();
+    for (const bool unordered : {false, true}) {
+        expect(count_matches(dict, "ab", unordered) == 1, "a shorter prefix should match");
+        expect(count_matches(dict, "abc", unordered) == 1, "a whole key should match itself");
+        expect(count_matches(dict, "abcdef", unordered) == 0, "a longer prefix must not match");
+        expect(count_matches(dict, "xyzzy", unordered) == 0, "a longer prefix must not match");
+        expect(count_matches(dict, "abz", unordered) == 0, "a diverging prefix must not match");
+    }
+}
+
+// Compares lookups and prefix matches on a compacted dictionary with a std::set.
+void test_compacted_queries_match_a_reference(BackendProfile profile) {
+    std::mt19937 rng(20261223);
+    const std::string alphabet("ab\0\xff", 4);
+    const auto word = [&](std::size_t max_length) {
+        std::string out(1 + rng() % max_length, 'a');
+        for (auto& ch : out) {
+            ch = alphabet[rng() % alphabet.size()];
+        }
+        return out;
+    };
+    for (int round = 0; round < 50; ++round) {
+        std::set<std::string> reference;
+        StringBimap dict(0, profile);
+        for (int i = 0; i < 40; ++i) {
+            const auto key = word(8);
+            reference.insert(key);
+            (void)dict.insert(key);
+        }
+        dict.compact();
+        for (int i = 0; i < 100; ++i) {
+            const auto query = word(11);
+            expect(dict.contains(query) == (reference.count(query) != 0),
+                   "lookup should agree with the reference");
+            std::size_t expected = 0;
+            for (const auto& key : reference) {
+                expected += key.compare(0, query.size(), query) == 0 ? 1 : 0;
+            }
+            expect(count_matches(dict, query, false) == expected,
+                   "prefix matches should agree with the reference");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -217,6 +298,9 @@ int main() {
         test_delta_table_does_not_span_the_base_ids(profile);
         test_load_from_read_only_directory(profile);
         test_damaged_compact_sidecars_are_ignored(profile);
+        test_absent_keys_with_nul_bytes(profile);
+        test_prefix_longer_than_stored_key(profile);
+        test_compacted_queries_match_a_reference(profile);
     });
     test_load_limits_id_space();
 }
