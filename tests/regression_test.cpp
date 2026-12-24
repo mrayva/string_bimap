@@ -288,6 +288,25 @@ void test_compacted_queries_match_a_reference(BackendProfile profile) {
     }
 }
 
+#if defined(STRING_BIMAP_HAS_XCDAT)
+// StringBimap does not use common-prefix search, but the vendored headers ship it.
+void test_vendored_xcdat_common_prefix_search() {
+    const auto matches = [](const xcdat::trie_8_type& trie, std::string_view query) {
+        std::vector<std::string> out;
+        trie.prefix_search(query, [&](std::uint64_t, std::string_view key) { out.emplace_back(key); });
+        return out;
+    };
+    const xcdat::trie_8_type two(std::vector<std::string>{"abc", "xyz"});
+    expect(matches(two, "ab").empty(), "a query shorter than the key must not match it");
+    expect(matches(two, "abd").empty(), "a diverging query must not match");
+    expect(matches(two, "abcd") == std::vector<std::string>{"abc"}, "a stored prefix should match");
+
+    const xcdat::trie_8_type one(std::vector<std::string>{"a"});
+    expect(matches(one, "c").empty(), "a single-key trie must compare before matching");
+    expect(matches(one, "ab") == std::vector<std::string>{"a"}, "a single stored prefix should match");
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -303,4 +322,7 @@ int main() {
         test_compacted_queries_match_a_reference(profile);
     });
     test_load_limits_id_space();
+#if defined(STRING_BIMAP_HAS_XCDAT)
+    test_vendored_xcdat_common_prefix_search();
+#endif
 }

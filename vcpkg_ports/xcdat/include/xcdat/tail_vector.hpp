@@ -192,7 +192,7 @@ class tail_vector {
                 }
                 tpos += 1;
             } while (kpos < key.size());
-            return kpos;
+            return std::nullopt;
         } else {
             do {
                 if (!m_chars[tpos]) {
@@ -204,6 +204,9 @@ class tail_vector {
                 kpos += 1;
                 tpos += 1;
             } while (kpos < key.size());
+            if (m_chars[tpos]) {
+                return std::nullopt;
+            }
             return kpos;
         }
     }
