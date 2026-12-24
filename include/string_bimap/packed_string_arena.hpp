@@ -16,8 +16,7 @@ namespace string_bimap {
 class PackedStringArena {
 public:
     explicit PackedStringArena(std::size_t reserve_bytes = 0) {
-        bytes_.reserve(reserve_bytes + 1);
-        bytes_.resize(1, '\0');
+        clear(reserve_bytes);
     }
 
     [[nodiscard]] EntryLocation append(std::string_view value) {
@@ -89,9 +88,11 @@ public:
     }
 
     void clear(std::size_t reserve_bytes = 0) {
+        // Sized up and back down rather than reserve() plus an append, which GCC 15
+        // rejects with false -Werror diagnostics when optimizing.
         bytes_.clear();
-        bytes_.reserve(reserve_bytes + 1);
-        bytes_.resize(1, '\0');
+        bytes_.resize(reserve_bytes + 1);
+        bytes_.resize(1);
     }
 
 private:
