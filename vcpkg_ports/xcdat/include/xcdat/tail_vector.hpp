@@ -137,8 +137,10 @@ class tail_vector {
     }
 
     inline bool match(std::string_view key, std::uint64_t tpos) const {
-        if (key.size() == 0) {
-            return tpos == 0;
+        // Position 0 is the empty suffix. In binary mode it holds a dummy byte that
+        // must not be compared, or a NUL in the key would walk into other suffixes.
+        if (key.size() == 0 || tpos == 0) {
+            return key.size() == 0 && tpos == 0;
         }
 
         std::uint64_t kpos = 0;
