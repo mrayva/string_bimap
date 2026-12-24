@@ -5,7 +5,9 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -18,6 +20,13 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// Bytes a string owns outside its object. Short strings are stored inline and
+// are already counted by sizeof(std::string).
+std::size_t heap_bytes(const std::string& value) {
+    static const std::size_t inline_capacity = std::string().capacity();
+    return value.capacity() > inline_capacity ? value.capacity() + 1 : 0;
+}
 
 struct SortedVectorLookup {
     std::vector<std::string> values;
@@ -45,7 +54,7 @@ struct SortedVectorLookup {
     std::size_t memory_bytes() const {
         std::size_t bytes = values.capacity() * sizeof(std::string);
         for (const auto& value : values) {
-            bytes += value.capacity();
+            bytes += heap_bytes(value);
         }
         return bytes;
     }
@@ -80,7 +89,7 @@ struct UnorderedMapLookup {
     std::size_t memory_bytes() const {
         std::size_t bytes = values.capacity() * sizeof(std::string);
         for (const auto& value : values) {
-            bytes += value.capacity();
+            bytes += heap_bytes(value);
         }
         bytes += index.bucket_count() * sizeof(void*);
         bytes += index.size() * (sizeof(std::string) + sizeof(std::uint32_t) + 2 * sizeof(void*));
@@ -151,7 +160,7 @@ std::vector<std::string> load_values(int argc, char** argv, std::string& dataset
 
 template <class Lookup>
 void bench_lookup(const char* name, const Lookup& lookup, const std::vector<std::string>& hits,
-                  const std::vector<std::string>& misses) {
+                  const std::vector<std::string>& misses, const std::vector<std::uint32_t>& ids) {
     std::uint64_t hit_sink = 0;
     std::uint64_t miss_sink = 0;
     std::uint64_t reverse_sink = 0;
@@ -171,7 +180,7 @@ void bench_lookup(const char* name, const Lookup& lookup, const std::vector<std:
     });
 
     const auto reverse_ns = measure_ns_per_op(hits.size(), [&] {
-        for (std::uint32_t id = 0; id < hits.size(); ++id) {
+        for (const auto id : ids) {
             reverse_sink += lookup.by_id(id).size();
         }
     });
@@ -193,7 +202,15 @@ int main(int argc, char** argv) {
         auto values = load_values(argc, argv, dataset_label);
         std::sort(values.begin(), values.end());
         values.erase(std::unique(values.begin(), values.end()), values.end());
-        const auto misses = make_miss_queries(values);
+        // Query in random order: sorted queries walk the sorted-vector baseline
+        // in memory order and make it look several times faster than it is.
+        std::mt19937 rng(20261223);
+        auto hits = values;
+        std::shuffle(hits.begin(), hits.end(), rng);
+        const auto misses = make_miss_queries(hits);
+        std::vector<std::uint32_t> ids(values.size());
+        std::iota(ids.begin(), ids.end(), 0U);
+        std::shuffle(ids.begin(), ids.end(), rng);
 
         std::cout << "dataset=" << dataset_label << '\n';
         std::cout << "unique_values=" << values.size() << '\n';
@@ -227,9 +244,9 @@ int main(int argc, char** argv) {
         std::cout << "unordered.build_ns_per_input=" << unordered_build_ns << '\n';
         std::cout << "unordered.memory_bytes=" << unordered.memory_bytes() << '\n';
 
-        bench_lookup("pthash", pthash, values, misses);
-        bench_lookup("sorted", sorted, values, misses);
-        bench_lookup("unordered", unordered, values, misses);
+        bench_lookup("pthash", pthash, hits, misses, ids);
+        bench_lookup("sorted", sorted, hits, misses, ids);
+        bench_lookup("unordered", unordered, hits, misses, ids);
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << '\n';

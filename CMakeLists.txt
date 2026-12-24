@@ -290,6 +290,10 @@ if(STRING_BIMAP_BUILD_BENCHMARKS)
                 -DBENCHMARK_EXECUTABLE=$<TARGET_FILE:string_bimap_bench>
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/benchmark_smoke.cmake
         )
+        add_test(NAME string_bimap_benchmark_smoke_test_unknown_phase
+                 COMMAND string_bimap_bench --keys 10 --phases insert,fnid)
+        set_tests_properties(string_bimap_benchmark_smoke_test_unknown_phase PROPERTIES
+                             PASS_REGULAR_EXPRESSION "error: unknown phase: fnid")
     endif()
 
     if(TARGET PTHASH)

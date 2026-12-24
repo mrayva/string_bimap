@@ -45,7 +45,6 @@ struct Config {
     bool shuffle = false;
     bool save_compacted = false;
     bool release_inputs_before_compact = false;
-    bool release_serialized_before_load = false;
     std::size_t read_repeats = 1;
     std::size_t read_limit = 0;
     std::size_t loaded_find_ratio = 1;
@@ -56,6 +55,17 @@ struct Config {
 
 [[nodiscard]] std::set<std::string> default_phases() {
     return {"insert", "find", "get", "prefix", "erase", "compact", "prefix_compact", "save", "load"};
+}
+
+[[nodiscard]] bool is_known_phase(std::string_view phase) {
+    for (const std::string_view known :
+         {"insert", "find", "get", "prefix", "erase", "compact", "compact_if_needed", "prefix_compact", "save",
+          "load", "find_loaded", "get_loaded", "steady_loaded", "compare_snapshots"}) {
+        if (phase == known) {
+            return true;
+        }
+    }
+    return false;
 }
 
 [[nodiscard]] bool has_phase(const Config& cfg, std::string_view phase) {
@@ -103,6 +113,9 @@ struct Config {
                 const auto end = spec.find(',', start);
                 const auto token = spec.substr(start, end == std::string::npos ? std::string::npos : end - start);
                 if (!token.empty()) {
+                    if (!is_known_phase(token)) {
+                        throw std::invalid_argument("unknown phase: " + token);
+                    }
                     cfg.phases.insert(token);
                 }
                 if (end == std::string::npos) {
@@ -114,8 +127,6 @@ struct Config {
             cfg.release_inputs_before_compact = true;
         } else if (arg == "--save-compacted") {
             cfg.save_compacted = true;
-        } else if (arg == "--release-serialized-before-load") {
-            cfg.release_serialized_before_load = true;
         } else if (arg == "--read-repeats" && i + 1 < argc) {
             cfg.read_repeats = static_cast<std::size_t>(std::stoull(argv[++i]));
         } else if (arg == "--read-limit" && i + 1 < argc) {
@@ -507,9 +518,7 @@ void for_each_loaded_read(StringBimap& dict,
     }
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
     const Config cfg = parse_args(argc, argv);
     const bool input_required = has_phase(cfg, "insert") || has_phase(cfg, "find") || has_phase(cfg, "get") ||
                                 has_phase(cfg, "prefix") || has_phase(cfg, "erase") || has_phase(cfg, "compact") ||
@@ -709,17 +718,24 @@ int main(int argc, char** argv) {
     print_metric("find_id", lookup_ms, has_phase(cfg, "find") ? read_keys.size() : 0);
 
     double decode_ms = 0.0;
+    std::size_t decode_ops = 0;
     if (has_phase(cfg, "get")) {
+        // Resolve the IDs first so that only get_string() is timed.
+        std::vector<StringId> get_ids;
+        get_ids.reserve(order.size());
+        for (const auto idx : order) {
+            if (const auto id = dict.find_id(read_keys[idx])) {
+                get_ids.push_back(*id);
+            }
+        }
+        decode_ops = get_ids.size();
         decode_ms = run_ms([&] {
-            for (const auto idx : order) {
-                const auto id = dict.find_id(read_keys[idx]);
-                if (id.has_value()) {
-                    sink += dict.get_string(*id).size();
-                }
+            for (const auto id : get_ids) {
+                sink += dict.get_string(id).size();
             }
         });
     }
-    print_metric("get_string", decode_ms, has_phase(cfg, "get") ? read_keys.size() : 0);
+    print_metric("get_string", decode_ms, decode_ops);
 
     std::string prefix = cfg.prefix;
     if (prefix.empty()) {
@@ -836,10 +852,6 @@ int main(int argc, char** argv) {
 
     double load_ms = 0.0;
     StringBimap loaded(0, cfg.profile);
-    if (cfg.release_serialized_before_load && has_phase(cfg, "load") && !has_phase(cfg, "save") &&
-        cfg.serialized_file_path.empty()) {
-        std::cerr << "warning: --release-serialized-before-load has no effect without serialized data\n";
-    }
     if (has_phase(cfg, "load")) {
         if (cfg.serialized_file_path.empty()) {
             if (!has_phase(cfg, "save")) {
@@ -868,10 +880,16 @@ int main(int argc, char** argv) {
 
     double loaded_find_ms = 0.0;
     if (has_phase(cfg, "find_loaded")) {
+        // Fetch the strings first so that only find_id() is timed.
+        std::vector<std::string_view> values;
+        values.reserve(loaded_ids.size());
+        for (const auto id : loaded_ids) {
+            values.push_back(loaded.get_string(id));
+        }
         loaded_find_ms = run_ms([&] {
             for (std::size_t repeat = 0; repeat < cfg.read_repeats; ++repeat) {
-                for (const auto id : loaded_ids) {
-                    sink += loaded.find_id(loaded.get_string(id)).value_or(0);
+                for (const auto value : values) {
+                    sink += loaded.find_id(value).value_or(0);
                 }
             }
         });
@@ -987,4 +1005,15 @@ int main(int argc, char** argv) {
 
     std::cout << "sink=" << sink << '\n';
     return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << '\n';
+        return 1;
+    }
 }
