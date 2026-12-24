@@ -107,6 +107,28 @@ void test_tool_rejects_unknown_flags_and_accepts_any_order() {
     std::filesystem::remove(snapshot_path + ".native.pthash");
 }
 
+void test_tool_rejects_bad_csv_arguments() {
+    const std::string csv_path = "/tmp/pthash_tool_args.csv";
+    const std::string snapshot_path = "/tmp/pthash_tool_args.bin";
+    { std::ofstream(csv_path) << "name\nBond\n"; }
+    std::filesystem::remove(snapshot_path);
+
+    const std::string build =
+        tool_path + " build --output " + snapshot_path + " --csv-file " + csv_path;
+    for (const char* arguments : {" --csv-index abc", " --csv-index 1x", " --csv-index -1",
+                                  " --csv-index ''", " --csv-column name --csv-no-header"}) {
+        bool failed = false;
+        try {
+            (void)run_command(build + arguments + " 2>/dev/null");
+        } catch (const std::runtime_error&) {
+            failed = true;
+        }
+        expect(failed, "invalid CSV arguments should be rejected");
+        expect(!std::filesystem::exists(snapshot_path), "a rejected build should write nothing");
+    }
+    std::filesystem::remove(csv_path);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -115,5 +137,6 @@ int main(int argc, char** argv) {
     test_tool_build_dump_lookup();
     test_tool_build_from_stdin();
     test_tool_rejects_unknown_flags_and_accepts_any_order();
+    test_tool_rejects_bad_csv_arguments();
     return 0;
 }

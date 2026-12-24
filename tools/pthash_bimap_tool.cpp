@@ -1,3 +1,4 @@
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -51,8 +52,12 @@ bool parse_input_flag(InputSpec& spec, int& i, int argc, char** argv) {
     } else if (arg == "--csv-column") {
         spec.csv_column = require_arg(i, argc, argv, "--csv-column");
     } else if (arg == "--csv-index") {
-        spec.csv_index = static_cast<std::size_t>(
-            std::strtoull(require_arg(i, argc, argv, "--csv-index").c_str(), nullptr, 10));
+        const auto text = require_arg(i, argc, argv, "--csv-index");
+        const char* end = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data(), end, spec.csv_index);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) {
+            throw std::runtime_error("--csv-index requires a non-negative integer");
+        }
     } else if (arg == "--csv-no-header") {
         spec.csv_has_header = false;
     } else {
@@ -101,6 +106,9 @@ void command_build(int argc, char** argv) {
         }
     }
 
+    if (!spec.csv_column.empty() && !spec.csv_has_header) {
+        throw std::runtime_error("--csv-column needs a header row; use --csv-index with --csv-no-header");
+    }
     if (output_path.empty()) {
         throw std::runtime_error("build requires --output");
     }
