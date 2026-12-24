@@ -72,6 +72,9 @@ In practice, start with:
 - Stream `save(std::ostream&)` / `load(std::istream&)` remain logical-only.
 - Native sidecars are local acceleration artifacts; the logical snapshot is the
   portable source of truth and is used when sidecars cannot be loaded.
+- Compact index sidecars carry a checksum, so damaged or mismatched ones are
+  rebuilt. It is not tamper protection: do not load sidecars written by an
+  untrusted party.
 - `load(path)` refreshes missing compact sidecars when it can; a read-only
   directory does not make the load fail.
 - Memory use grows with the highest ID ever assigned, which a snapshot declares.
