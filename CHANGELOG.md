@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- `PthashBimap`'s CSV loaders silently ignoring a column name when
+  `has_header` is false. They now throw `std::invalid_argument`.
+
 ## 0.2.1 - 2026-12-23
 
 If you use `CompactMemory`, reinstall the `xcdat` overlay port and rebuild.
