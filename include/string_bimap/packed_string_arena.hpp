@@ -17,7 +17,7 @@ class PackedStringArena {
 public:
     explicit PackedStringArena(std::size_t reserve_bytes = 0) {
         bytes_.reserve(reserve_bytes + 1);
-        bytes_.push_back('\0');
+        bytes_.resize(1, '\0');
     }
 
     [[nodiscard]] EntryLocation append(std::string_view value) {
@@ -91,7 +91,7 @@ public:
     void clear(std::size_t reserve_bytes = 0) {
         bytes_.clear();
         bytes_.reserve(reserve_bytes + 1);
-        bytes_.push_back('\0');
+        bytes_.resize(1, '\0');
     }
 
 private:
