@@ -899,15 +899,17 @@ private:
     static constexpr std::size_t kSidecarTrailerSize = 8 + sizeof(std::uint64_t);
 
     [[nodiscard]] std::uint64_t sidecar_checksum(std::string_view payload) const noexcept {
-        auto hash = detail::fnv1a(&detail::kPthashHashAlgorithm, 1);
+        const auto algorithm = static_cast<char>(detail::kPthashHashAlgorithm);
+        auto hash = detail::fnv1a(std::string_view(&algorithm, 1));
         for (const auto& value : strings_by_id_) {
             const std::uint64_t size = value.size();
             detail::for_each_serialized_byte(size, [&](unsigned char byte) {
-                hash = detail::fnv1a(&byte, 1, hash);
+                const auto encoded = static_cast<char>(byte);
+                hash = detail::fnv1a(std::string_view(&encoded, 1), hash);
             });
-            hash = detail::fnv1a(value.data(), value.size(), hash);
+            hash = detail::fnv1a(value, hash);
         }
-        return detail::fnv1a(payload.data(), payload.size(), hash);
+        return detail::fnv1a(payload, hash);
     }
 
     void save_native_sidecar(const std::string& path) const {

@@ -124,7 +124,8 @@ void test_load_from_read_only_directory(BackendProfile profile) {
     bool loaded = false;
     try {
         loaded = StringBimap::load(path).contains("alpha");
-    } catch (const std::exception&) {
+    } catch (const std::exception& error) {
+        std::cerr << "load threw: " << error.what() << '\n';
     }
     fs::permissions(dir, fs::perms::owner_all);
     fs::remove_all(dir);

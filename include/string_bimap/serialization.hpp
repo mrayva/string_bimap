@@ -11,6 +11,7 @@
 #include <ostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -94,11 +95,10 @@ inline void write_bytes(std::ostream& out, const char* data, std::size_t size) {
 
 inline constexpr std::uint64_t kFnv1aSeed = 14695981039346656037ULL;
 
-inline std::uint64_t fnv1a(const void* data, std::size_t size,
+inline std::uint64_t fnv1a(std::string_view bytes,
                            std::uint64_t hash = kFnv1aSeed) noexcept {
-    const auto* bytes = static_cast<const unsigned char*>(data);
-    for (std::size_t i = 0; i < size; ++i) {
-        hash ^= bytes[i];
+    for (const char byte : bytes) {
+        hash ^= static_cast<unsigned char>(byte);
         hash *= 1099511628211ULL;
     }
     return hash;
