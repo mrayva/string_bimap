@@ -355,10 +355,14 @@ jobs:
           -DSTRING_BIMAP_BUILD_EXAMPLES=ON
           -DSTRING_BIMAP_BUILD_TOOLS=ON
           -DSTRING_BIMAP_BUILD_TESTS=ON
-          -DSTRING_BIMAP_BUILD_BENCHMARKS=OFF
+          -DSTRING_BIMAP_BUILD_BENCHMARKS=ON
 
       - name: Build
         run: cmake --build build --parallel 2
+
+      # Named explicitly so the job fails if the target stops being generated.
+      - name: Build PTHash benchmark
+        run: cmake --build build --target string_bimap_pthash_bench
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
