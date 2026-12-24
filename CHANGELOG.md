@@ -45,6 +45,8 @@ If you built from `main` before this release:
   sidecars are checksummed before they are read.
 - Faster compaction, and a delta entry table that covers only delta IDs.
 - The vcpkg baseline is 2026.10.16; the `xcdat` overlay port declares 0.2.2.
+- While the version is 0.x, the installed package only satisfies
+  `find_package` requests for the same minor version.
 
 ### Fixed
 
