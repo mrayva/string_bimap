@@ -1,6 +1,6 @@
 {
   "name": "string-bimap",
-  "version-string": "0.2.0",
+  "version-string": "0.2.1",
   "description": "Header-only bidirectional string dictionary with a static base and mutable delta overlay.",
   "dependencies": [
     "hat-trie",
