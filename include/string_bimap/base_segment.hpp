@@ -328,6 +328,17 @@ public:
 
     // Rebuilds the profile's index when its sidecars are missing or rejected.
     void rebuild_lookup_from_storage() {
+        if (!builds_compact_index()) {
+            // Index straight from the arena; this runs on every native load.
+            release_fallback_index();
+            detail::map_reserve(fallback_index_, live_size_);
+            for (StringId id = 0; id < entries_by_id_.size(); ++id) {
+                if (entries_by_id_[id].live()) {
+                    detail::map_insert_or_assign(fallback_index_, get_string(id), id);
+                }
+            }
+            return;
+        }
         std::vector<BuildItem> items;
         items.reserve(live_size_);
         for (StringId id = 0; id < entries_by_id_.size(); ++id) {
@@ -490,6 +501,22 @@ private:
             entries_by_id_[item.id] = arena_.append(item.value);
             ++live_size_;
         }
+    }
+
+    // Whether build_lookup() makes a trie for this profile rather than a hash map.
+    [[nodiscard]] bool builds_compact_index() const noexcept {
+#if defined(STRING_BIMAP_HAS_XCDAT)
+        if (profile_ == BackendProfile::CompactMemory) {
+            return true;
+        }
+#endif
+#if defined(STRING_BIMAP_HAS_MARISA)
+        if (profile_ == BackendProfile::CompactMemoryMarisa ||
+            profile_ == BackendProfile::CompactMemoryMarisaArrayMap) {
+            return true;
+        }
+#endif
+        return false;
     }
 
     [[nodiscard]] bool use_xcdat_index() const noexcept {
