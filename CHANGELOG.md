@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-23
+
+If you use `CompactMemory`, reinstall the `xcdat` overlay port and rebuild.
+Saved files do not need to be rebuilt.
+
 ### Fixed
 
 - `CompactMemory` returning another string's ID, or reading out of bounds, for
